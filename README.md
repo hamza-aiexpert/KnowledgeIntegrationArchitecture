@@ -181,6 +181,28 @@ uv run oc mcp --transport streamable-http                      # http://127.0.0.
 uv run oc ui                                                   # http://127.0.0.1:7860
 ```
 
+### One-click launcher (Windows)
+
+`OpenContext.exe` does all of the above with one double-click.
+
+- It starts Docker Desktop and the `db` container if they are not running.
+- On an empty store it prepares the sample data and ingests it. On later runs it only checks the schema.
+- It starts the API, the MCP server and the UI, and opens the UI in the browser.
+- To stop, press Enter or close the window: the three services stop with it. The database container keeps running.
+- Each service writes its output to `logs/api.log`, `logs/mcp.log` and `logs/ui.log`.
+
+It needs `uv` on `PATH`, Docker Desktop and a `.env` file. Keep the exe in the
+project folder, or in any folder below it. Build it with:
+
+```bash
+uvx pyinstaller --onefile --console --name OpenContext --distpath . scripts/launcher.py
+```
+
+The exe is not committed (`.gitignore`). The source is `scripts/launcher.py`,
+which uses only the standard library. Antivirus tools sometimes flag
+PyInstaller executables. If that happens, run `uv run python scripts/launcher.py`
+instead.
+
 Useful commands:
 
 ```bash

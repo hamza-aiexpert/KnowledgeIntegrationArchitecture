@@ -13,3 +13,8 @@ htmlcov/
 # Generated sample binaries (recreate with scripts/prepare_sample_data.py)
 sample_data/docs/**/*.pdf
 sample_data/docs/**/*.docx
+
+# One-click launcher build output and service logs
+/OpenContext.exe
+/OpenContext.spec
+logs/
