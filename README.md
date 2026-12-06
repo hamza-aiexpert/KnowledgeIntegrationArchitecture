@@ -53,7 +53,8 @@ Stop with `docker compose down` (add `-v` to delete the database volume).
 
 ### What the sample data contains
 
-A fictional company, Halcyon Robotics, with four demo users:
+A fictional company, Halcyon Robotics, with four demo users (full description:
+[docs/sample_data.md](docs/sample_data.md)):
 
 | User | Groups | Sees, for example |
 |---|---|---|
