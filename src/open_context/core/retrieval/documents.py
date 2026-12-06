@@ -5,12 +5,10 @@ from __future__ import annotations
 from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
 
-import psycopg
-from psycopg.rows import dict_row
-
 from open_context.core.models import Citation, DocumentPassage, DocumentView, Location
 from open_context.core.policy import validate_principals
 from open_context.core.retrieval.hybrid import citation_label, freshness_for
+from open_context.core.store.db import Database
 
 _DOC_SQL = """
 SELECT d.id, d.title, d.source_id, d.uri, d.media_type, d.source_modified_at,
@@ -32,8 +30,10 @@ ORDER BY ordinal
 class PgDocumentReader:
     """``DocumentReader`` on PostgreSQL."""
 
-    def __init__(self, url: str, clock: Callable[[], datetime] = lambda: datetime.now(UTC)) -> None:
-        self._url = url
+    def __init__(
+        self, db: Database, clock: Callable[[], datetime] = lambda: datetime.now(UTC)
+    ) -> None:
+        self._db = db
         self._clock = clock
 
     def get_document(self, document_id: str, principals: Sequence[str]) -> DocumentView | None:
@@ -42,7 +42,7 @@ class PgDocumentReader:
         if not principals or not document_id:
             return None
         params = {"doc_id": document_id, "principals": principals}
-        with psycopg.connect(self._url, row_factory=dict_row) as conn, conn.transaction():
+        with self._db.connection() as conn, conn.transaction():
             doc = conn.execute(_DOC_SQL, params).fetchone()
             if doc is None:
                 return None

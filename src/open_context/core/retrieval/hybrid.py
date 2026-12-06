@@ -25,9 +25,6 @@ from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
 from typing import Any
 
-import psycopg
-from psycopg.rows import dict_row
-
 from open_context.core.config import RetrievalConfig
 from open_context.core.interfaces import Embedder
 from open_context.core.models import (
@@ -38,6 +35,7 @@ from open_context.core.models import (
     SearchResults,
 )
 from open_context.core.policy import validate_principals
+from open_context.core.store.db import Database
 
 # The candidate/fusion part is shared by the search and the hidden-count query.
 # {acl} is substituted with one of two constant fragments below, never with input.
@@ -144,12 +142,12 @@ class HybridRetriever:
 
     def __init__(
         self,
-        url: str,
+        db: Database,
         embedder: Embedder,
         config: RetrievalConfig,
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
     ) -> None:
-        self._url = url
+        self._db = db
         self._embedder = embedder
         self._cfg = config
         self._clock = clock
@@ -169,7 +167,7 @@ class HybridRetriever:
             "rrf_k": self._cfg.rrf_k,
             "k": k,
         }
-        with psycopg.connect(self._url, row_factory=dict_row) as conn, conn.transaction():
+        with self._db.connection() as conn, conn.transaction():
             # Keep scanning the HNSW index until enough rows pass the ACL filter,
             # instead of filtering a fixed top-ef_search set (pgvector >= 0.8).
             conn.execute("SELECT set_config('hnsw.iterative_scan', 'strict_order', true)")

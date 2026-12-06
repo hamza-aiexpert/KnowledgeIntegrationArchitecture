@@ -4,6 +4,7 @@ Commands:
   oc init-db              create/migrate the store schema
   oc ingest [--source ID] ingest all (or one) configured sources
   oc search --as USER Q   permission-filtered hybrid search (for manual checks)
+  oc api [--host H --port P]  run the FastAPI service
 """
 
 from __future__ import annotations
@@ -21,6 +22,7 @@ from open_context.core.ingest.pipeline import IngestPipeline
 from open_context.core.parsers import ParserRegistry
 from open_context.core.policy import PrincipalOverlapPolicy
 from open_context.core.retrieval.hybrid import HybridRetriever
+from open_context.core.store.db import Database
 from open_context.core.store.pg_store import PgStore
 
 
@@ -67,10 +69,9 @@ def cmd_ingest(settings: Settings, only: str | None) -> int:
 def cmd_search(settings: Settings, user: str, query: str, k: int) -> int:
     """Run a search as a demo user and print hits with citation and freshness."""
     identity = IdentityDirectory.from_yaml(settings.identity.directory).resolve(user)
-    retriever = HybridRetriever(
-        settings.database.url, build_embedder(settings.embedding), settings.retrieval
-    )
-    results = retriever.search(query, PrincipalOverlapPolicy().principals_for(identity), k)
+    with Database(settings.database.url, max_size=2) as db:
+        retriever = HybridRetriever(db, build_embedder(settings.embedding), settings.retrieval)
+        results = retriever.search(query, PrincipalOverlapPolicy().principals_for(identity), k)
     hidden = (
         f", {results.hidden_count} hidden by access rules"
         if results.hidden_count is not None
@@ -90,6 +91,19 @@ def cmd_search(settings: Settings, user: str, query: str, k: int) -> int:
     return 0
 
 
+def cmd_api(host: str, port: int) -> int:
+    """Run the API with uvicorn (config from OC_CONFIG / --config)."""
+    import uvicorn
+
+    from open_context.api.app import create_app
+
+    uvicorn.run(create_app(_SETTINGS), host=host, port=port, log_level="info")
+    return 0
+
+
+_SETTINGS: Settings | None = None
+
+
 def main(argv: list[str] | None = None) -> int:
     """Entry point for the ``oc`` script."""
     ap = argparse.ArgumentParser(prog="oc", description="Open Context CLI")
@@ -103,6 +117,9 @@ def main(argv: list[str] | None = None) -> int:
     p_s.add_argument("--as", dest="user", required=True, help="demo user id")
     p_s.add_argument("-k", type=int, default=5)
     p_s.add_argument("query")
+    p_api = sub.add_parser("api", help="run the FastAPI service")
+    p_api.add_argument("--host", default="127.0.0.1")
+    p_api.add_argument("--port", type=int, default=8000)
     args = ap.parse_args(argv)
 
     logging.basicConfig(
@@ -110,10 +127,14 @@ def main(argv: list[str] | None = None) -> int:
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
     )
     settings = load_settings(args.config)
+    global _SETTINGS
+    _SETTINGS = settings
     if args.cmd == "init-db":
         return cmd_init_db(settings)
     if args.cmd == "search":
         return cmd_search(settings, args.user, args.query, args.k)
+    if args.cmd == "api":
+        return cmd_api(args.host, args.port)
     return cmd_ingest(settings, args.source)
 
 

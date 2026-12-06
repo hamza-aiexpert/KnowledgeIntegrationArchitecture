@@ -1,0 +1,167 @@
+"""FastAPI service: a thin HTTP layer over ``ContextService``.
+
+No access, retrieval or audit logic lives here. Each route reads the caller from
+the ``X-OC-User`` header (demo identity, NOT authentication), calls the service,
+and maps service exceptions to HTTP status codes.
+"""
+
+from __future__ import annotations
+
+import logging
+from collections.abc import AsyncIterator, Callable
+from contextlib import asynccontextmanager
+from typing import Annotated, Literal
+
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel, Field
+
+from open_context.core.config import Settings, load_settings
+from open_context.core.models import (
+    AuditEntry,
+    DemoUser,
+    DocumentView,
+    FeedbackReceipt,
+    SearchResults,
+    SourceStatus,
+)
+from open_context.core.service import (
+    ContextService,
+    InvalidRequestError,
+    NotFoundError,
+    UnknownUserError,
+)
+
+log = logging.getLogger(__name__)
+
+USER_HEADER = "X-OC-User"
+CLIENT_HEADER = "X-OC-Client"
+
+
+class SearchRequest(BaseModel):
+    """Body of ``POST /v1/search``."""
+
+    query: str = Field(min_length=1, max_length=1000)
+    k: int | None = Field(default=None, ge=1, le=50)
+
+
+class FeedbackRequest(BaseModel):
+    """Body of ``POST /v1/feedback``."""
+
+    chunk_id: str = Field(min_length=1, max_length=200)
+    rating: Literal["up", "down"]
+    comment: str | None = Field(default=None, max_length=2000)
+    query: str | None = Field(default=None, max_length=1000)
+
+
+class Caller(BaseModel):
+    """Who is calling (demo) and through which client (informational only)."""
+
+    user_id: str
+    channel: str
+
+
+def get_caller(
+    x_oc_user: Annotated[str | None, Header(alias=USER_HEADER)] = None,
+    x_oc_client: Annotated[str | None, Header(alias=CLIENT_HEADER)] = None,
+) -> Caller:
+    """Read the demo identity. Groups are never taken from the request."""
+    if not x_oc_user:
+        raise HTTPException(status_code=401, detail=f"missing {USER_HEADER} header")
+    return Caller(user_id=x_oc_user.strip(), channel=(x_oc_client or "api").strip().lower())
+
+
+def get_service(request: Request) -> ContextService:
+    """The app's single ContextService instance."""
+    svc: ContextService = request.app.state.service
+    return svc
+
+
+Svc = Annotated[ContextService, Depends(get_service)]
+Who = Annotated[Caller, Depends(get_caller)]
+
+
+def create_app(
+    settings: Settings | None = None,
+    service_factory: Callable[[Settings], ContextService] = ContextService.from_settings,
+) -> FastAPI:
+    """Build the app. Tests pass explicit settings; production reads OC_CONFIG."""
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        cfg = settings or load_settings()
+        app.state.service = service_factory(cfg)
+        try:
+            yield
+        finally:
+            app.state.service.close()
+
+    app = FastAPI(
+        title="Open Context API",
+        version="0.1.0",
+        description="Permission-aware context retrieval. Identity via the X-OC-User header "
+        "is a DEMO identity, not authentication.",
+        lifespan=lifespan,
+    )
+
+    @app.exception_handler(UnknownUserError)
+    async def _unknown_user(_: Request, __: UnknownUserError) -> JSONResponse:
+        return JSONResponse(status_code=401, content={"detail": "unknown demo user"})
+
+    @app.exception_handler(NotFoundError)
+    async def _not_found(_: Request, exc: NotFoundError) -> JSONResponse:
+        return JSONResponse(status_code=404, content={"detail": str(exc)})
+
+    @app.exception_handler(InvalidRequestError)
+    async def _invalid(_: Request, exc: InvalidRequestError) -> JSONResponse:
+        return JSONResponse(status_code=422, content={"detail": str(exc)})
+
+    @app.exception_handler(Exception)
+    async def _unexpected(_: Request, exc: Exception) -> JSONResponse:
+        log.exception("unhandled error", exc_info=exc)
+        return JSONResponse(status_code=500, content={"detail": "internal error"})
+
+    @app.get("/health")
+    def health() -> dict[str, str]:
+        return {"status": "ok"}
+
+    @app.get("/v1/demo-users", response_model=list[DemoUser])
+    def demo_users(svc: Svc) -> list[DemoUser]:
+        """Demo identities for the UI selector. Not authentication."""
+        return svc.demo_users()
+
+    @app.post("/v1/search", response_model=SearchResults)
+    def search(body: SearchRequest, svc: Svc, who: Who) -> SearchResults:
+        """Permission-filtered hybrid search with citations and freshness."""
+        return svc.search(who.user_id, body.query, body.k, channel=who.channel)
+
+    @app.get("/v1/documents/{document_id}", response_model=DocumentView)
+    def get_document(document_id: str, svc: Svc, who: Who) -> DocumentView:
+        """A whole document; 404 if it does not exist or the caller may not see it."""
+        return svc.get_document(who.user_id, document_id, channel=who.channel)
+
+    @app.post("/v1/feedback", response_model=FeedbackReceipt, status_code=201)
+    def feedback(body: FeedbackRequest, svc: Svc, who: Who) -> FeedbackReceipt:
+        """Thumbs up/down (+ optional comment) on a result the caller can see."""
+        return svc.submit_feedback(
+            who.user_id,
+            body.chunk_id,
+            1 if body.rating == "up" else -1,
+            body.comment,
+            body.query,
+            channel=who.channel,
+        )
+
+    @app.get("/v1/sources", response_model=list[SourceStatus])
+    def sources(svc: Svc, who: Who) -> list[SourceStatus]:
+        """Sources with document counts limited to what the caller may read."""
+        return svc.list_sources(who.user_id, channel=who.channel)
+
+    @app.get("/v1/audit", response_model=list[AuditEntry])
+    def audit(
+        svc: Svc, who: Who, limit: Annotated[int, Query(ge=1, le=200)] = 50
+    ) -> list[AuditEntry]:
+        """The caller's own recent audit entries."""
+        return svc.list_audit(who.user_id, limit, channel=who.channel)
+
+    return app

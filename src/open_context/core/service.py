@@ -1,0 +1,271 @@
+"""ContextService: the one source of truth for access logic.
+
+The FastAPI service, the MCP server, the Gradio UI and the CLI are thin clients
+of this class (directly or over HTTP). Identity resolution, permission
+filtering, auditing and validation all happen here and nowhere else.
+
+Every call is audited, including denials and errors. If the audit entry cannot
+be written, the call fails and nothing is returned (fail closed).
+"""
+
+from __future__ import annotations
+
+import logging
+import re
+import time
+from collections.abc import Callable
+from typing import TypeVar
+
+from open_context.core.audit import AuditLog
+from open_context.core.config import Settings
+from open_context.core.embeddings import build_embedder
+from open_context.core.feedback import FeedbackStore, FeedbackTargetNotFoundError
+from open_context.core.identity import IdentityDirectory, UnknownUserError
+from open_context.core.interfaces import AccessPolicy, DocumentReader, Retriever
+from open_context.core.models import (
+    AuditEntry,
+    DemoUser,
+    DocumentView,
+    FeedbackReceipt,
+    Identity,
+    SearchResults,
+    SourceStatus,
+)
+from open_context.core.policy import PrincipalOverlapPolicy
+from open_context.core.retrieval.documents import PgDocumentReader
+from open_context.core.retrieval.hybrid import HybridRetriever
+from open_context.core.retrieval.sources import SourceStatusReader
+from open_context.core.store.db import Database
+
+log = logging.getLogger(__name__)
+T = TypeVar("T")
+
+_CHANNEL_RE = re.compile(r"^[a-z][a-z0-9-]{0,19}$")
+MAX_QUERY_CHARS = 1000
+MAX_AUDIT_LIMIT = 200
+
+
+class InvalidRequestError(ValueError):
+    """The request is malformed (empty query, bad rating, ...)."""
+
+
+class NotFoundError(LookupError):
+    """The target does not exist or the caller may not see it (indistinguishable)."""
+
+
+__all__ = [
+    "ContextService",
+    "InvalidRequestError",
+    "NotFoundError",
+    "UnknownUserError",
+]
+
+
+def _channel(channel: str) -> str:
+    return channel if _CHANNEL_RE.fullmatch(channel) else "unknown"
+
+
+class ContextService:
+    """Facade over identity, policy, retrieval, audit and feedback."""
+
+    def __init__(
+        self,
+        *,
+        settings: Settings,
+        directory: IdentityDirectory,
+        policy: AccessPolicy,
+        retriever: Retriever,
+        reader: DocumentReader,
+        sources: SourceStatusReader,
+        audit: AuditLog,
+        feedback: FeedbackStore,
+        on_close: Callable[[], None] = lambda: None,
+    ) -> None:
+        self._settings = settings
+        self._directory = directory
+        self._policy = policy
+        self._retriever = retriever
+        self._reader = reader
+        self._sources = sources
+        self._audit = audit
+        self._feedback = feedback
+        self._on_close = on_close
+
+    @classmethod
+    def from_settings(cls, settings: Settings) -> ContextService:
+        """Wire the default Postgres-backed implementation."""
+        db = Database(settings.database.url)
+        return cls(
+            settings=settings,
+            directory=IdentityDirectory.from_yaml(settings.identity.directory),
+            policy=PrincipalOverlapPolicy(),
+            retriever=HybridRetriever(db, build_embedder(settings.embedding), settings.retrieval),
+            reader=PgDocumentReader(db),
+            sources=SourceStatusReader(db),
+            audit=AuditLog(db),
+            feedback=FeedbackStore(db),
+            on_close=db.close,
+        )
+
+    def close(self) -> None:
+        """Release resources (connection pool)."""
+        self._on_close()
+
+    # -- identity -----------------------------------------------------------------
+
+    def demo_users(self) -> list[DemoUser]:
+        """Selectable demo identities. Demo only: this is not authentication."""
+        return [
+            DemoUser(user_id=u.user_id, display_name=u.display_name, groups=list(u.groups))
+            for u in self._directory.list_users()
+        ]
+
+    def _resolve(self, user_id: str, action: str, channel: str, **audit_kw: object) -> Identity:
+        try:
+            return self._directory.resolve(user_id)
+        except UnknownUserError:
+            self._audit.record(
+                user_id=user_id[:100],
+                principals=(),
+                action=action,
+                channel=channel,
+                status="unknown_user",
+                **audit_kw,  # type: ignore[arg-type]
+            )
+            raise
+
+    def _timed(self, fn: Callable[[], T]) -> tuple[T, int]:
+        t0 = time.perf_counter()
+        out = fn()
+        return out, int((time.perf_counter() - t0) * 1000)
+
+    # -- operations -----------------------------------------------------------------
+
+    def search(
+        self, user_id: str, query: str, k: int | None = None, channel: str = "api"
+    ) -> SearchResults:
+        """Permission-filtered hybrid search, audited."""
+        channel = _channel(channel)
+        query = (query or "").strip()
+        identity = self._resolve(user_id, "search", channel, query=query[:MAX_QUERY_CHARS])
+        principals = self._policy.principals_for(identity)
+        base = {
+            "user_id": identity.user_id,
+            "principals": principals,
+            "action": "search",
+            "channel": channel,
+            "query": query[:MAX_QUERY_CHARS],
+        }
+        if not query or len(query) > MAX_QUERY_CHARS:
+            self._audit.record(**base, status="invalid")  # type: ignore[arg-type]
+            raise InvalidRequestError(f"query must be 1-{MAX_QUERY_CHARS} characters")
+        k = self._settings.retrieval.default_k if k is None else k
+        if not 1 <= k <= self._settings.retrieval.max_k:
+            self._audit.record(**base, status="invalid")  # type: ignore[arg-type]
+            raise InvalidRequestError(f"k must be 1-{self._settings.retrieval.max_k}")
+        try:
+            results, ms = self._timed(lambda: self._retriever.search(query, principals, k))
+        except Exception:
+            log.exception("search failed")
+            self._audit.record(**base, status="error")  # type: ignore[arg-type]
+            raise
+        self._audit.record(
+            **base,  # type: ignore[arg-type]
+            status="ok",
+            returned_ids=[h.chunk_id for h in results.hits],
+            hidden_count=results.hidden_count,
+            duration_ms=ms,
+        )
+        return results
+
+    def get_document(self, user_id: str, document_id: str, channel: str = "api") -> DocumentView:
+        """A whole permitted document; ``NotFoundError`` if missing or forbidden."""
+        channel = _channel(channel)
+        identity = self._resolve(user_id, "get_document", channel, target_id=document_id[:200])
+        principals = self._policy.principals_for(identity)
+        view, ms = self._timed(lambda: self._reader.get_document(document_id, principals))
+        self._audit.record(
+            user_id=identity.user_id,
+            principals=principals,
+            action="get_document",
+            channel=channel,
+            target_id=document_id[:200],
+            status="ok" if view else "not_found",
+            returned_ids=[p.chunk_id for p in view.passages] if view else [],
+            duration_ms=ms,
+        )
+        if view is None:
+            raise NotFoundError("document not found")
+        return view
+
+    def submit_feedback(
+        self,
+        user_id: str,
+        chunk_id: str,
+        rating: int,
+        comment: str | None = None,
+        query: str | None = None,
+        channel: str = "api",
+    ) -> FeedbackReceipt:
+        """Store thumbs up (+1) / down (-1) for a chunk the caller may see."""
+        channel = _channel(channel)
+        identity = self._resolve(user_id, "submit_feedback", channel, target_id=chunk_id[:200])
+        principals = self._policy.principals_for(identity)
+        base = {
+            "user_id": identity.user_id,
+            "principals": principals,
+            "action": "submit_feedback",
+            "channel": channel,
+            "target_id": chunk_id[:200],
+            "query": (query or "")[:MAX_QUERY_CHARS] or None,
+        }
+        try:
+            receipt = self._feedback.submit(
+                user_id=identity.user_id,
+                principals=principals,
+                chunk_id=chunk_id,
+                rating=rating,
+                comment=comment,
+                query=base["query"],  # type: ignore[arg-type]
+            )
+        except FeedbackTargetNotFoundError:
+            self._audit.record(**base, status="not_found")  # type: ignore[arg-type]
+            raise NotFoundError("result not found") from None
+        except ValueError as e:
+            self._audit.record(**base, status="invalid")  # type: ignore[arg-type]
+            raise InvalidRequestError(str(e)) from None
+        self._audit.record(**base, status="ok", returned_ids=[str(receipt.feedback_id)])  # type: ignore[arg-type]
+        return receipt
+
+    def list_sources(self, user_id: str, channel: str = "api") -> list[SourceStatus]:
+        """Sources with counts restricted to documents the caller may read."""
+        channel = _channel(channel)
+        identity = self._resolve(user_id, "list_sources", channel)
+        principals = self._policy.principals_for(identity)
+        sources = self._sources.list_sources(principals)
+        self._audit.record(
+            user_id=identity.user_id,
+            principals=principals,
+            action="list_sources",
+            channel=channel,
+            status="ok",
+            returned_ids=[s.id for s in sources],
+        )
+        return sources
+
+    def list_audit(self, user_id: str, limit: int = 50, channel: str = "api") -> list[AuditEntry]:
+        """The caller's own recent audit entries (never anyone else's)."""
+        channel = _channel(channel)
+        identity = self._resolve(user_id, "list_audit", channel)
+        if not 1 <= limit <= MAX_AUDIT_LIMIT:
+            raise InvalidRequestError(f"limit must be 1-{MAX_AUDIT_LIMIT}")
+        entries = self._audit.list_for_user(identity.user_id, limit)
+        self._audit.record(
+            user_id=identity.user_id,
+            principals=self._policy.principals_for(identity),
+            action="list_audit",
+            channel=channel,
+            status="ok",
+            returned_ids=[str(e.id) for e in entries],
+        )
+        return entries

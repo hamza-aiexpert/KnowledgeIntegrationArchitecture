@@ -15,6 +15,7 @@ from pathlib import Path
 import psycopg
 import pytest
 
+from conftest import pooled
 from open_context.core.config import ChunkingConfig, RetrievalConfig
 from open_context.core.connectors.folder import FolderConnector
 from open_context.core.embeddings import FakeEmbedder
@@ -100,8 +101,8 @@ def env(module_db_url: str, module_text_docs: Path) -> dict[str, object]:
     return {
         "url": module_db_url,
         "emb": emb,
-        "retriever": HybridRetriever(module_db_url, emb, RetrievalConfig()),
-        "reader": PgDocumentReader(module_db_url),
+        "retriever": HybridRetriever(pooled(module_db_url), emb, RetrievalConfig()),
+        "reader": PgDocumentReader(pooled(module_db_url)),
     }
 
 
@@ -223,5 +224,5 @@ def test_hidden_count_signals_restricted_matches(env: dict[str, object]) -> None
 
 def test_hidden_count_can_be_disabled(env: dict[str, object]) -> None:
     emb: FakeEmbedder = env["emb"]  # type: ignore[assignment]
-    r = HybridRetriever(str(env["url"]), emb, RetrievalConfig(report_hidden_count=False))
+    r = HybridRetriever(pooled(str(env["url"])), emb, RetrievalConfig(report_hidden_count=False))
     assert r.search("Project Falcon", principals("dave"), 5).hidden_count is None

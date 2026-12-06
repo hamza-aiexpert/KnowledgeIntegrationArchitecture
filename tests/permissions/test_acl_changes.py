@@ -11,6 +11,7 @@ from pathlib import Path
 
 import pytest
 
+from conftest import pooled
 from open_context.core.config import ChunkingConfig, RetrievalConfig
 from open_context.core.connectors.folder import FolderConnector
 from open_context.core.embeddings import FakeEmbedder
@@ -36,8 +37,8 @@ class Env:
         self.store = PgStore(db_url, emb.model_id, emb.dim)
         self.store.ensure_schema()
         self.pipe = IngestPipeline(self.store, emb, ParserRegistry.default(), ChunkingConfig())
-        self.retriever = HybridRetriever(db_url, emb, RetrievalConfig())
-        self.reader = PgDocumentReader(db_url)
+        self.retriever = HybridRetriever(pooled(db_url), emb, RetrievalConfig())
+        self.reader = PgDocumentReader(pooled(db_url))
         self.ingest()
 
     def ingest(self) -> None:

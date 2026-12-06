@@ -8,6 +8,7 @@ from pathlib import Path
 import psycopg
 import pytest
 
+from conftest import pooled
 from open_context.core.config import ChunkingConfig, RetrievalConfig
 from open_context.core.connectors.folder import FolderConnector
 from open_context.core.embeddings import FakeEmbedder
@@ -36,7 +37,7 @@ def retriever(db_url: str, text_docs: Path) -> HybridRetriever:
     IngestPipeline(store, emb, ParserRegistry.default(), ChunkingConfig()).run(
         FolderConnector(SRC.id, text_docs), SRC
     )
-    return HybridRetriever(db_url, emb, RetrievalConfig())
+    return HybridRetriever(pooled(db_url), emb, RetrievalConfig())
 
 
 def test_hits_carry_citation_and_freshness(retriever: HybridRetriever) -> None:
@@ -154,7 +155,7 @@ def test_restrictive_acl_keeps_recall_with_hnsw(db_url: str, text_docs: Path) ->
         c.execute(f'ALTER DATABASE "{dbname}" SET enable_seqscan = off')
         c.execute("DROP INDEX chunks_acl_gin")
         c.execute("ANALYZE chunks")
-    r = HybridRetriever(db_url, emb, RetrievalConfig(hnsw_ef_search=40))
+    r = HybridRetriever(pooled(db_url), emb, RetrievalConfig(hnsw_ef_search=40))
     # "zzqx filler" is closest to the bulk chunks and matches no keyword dave can see.
     res = r.search("zzqx filler", P("dave"), 5)
     assert len(res.hits) == 5

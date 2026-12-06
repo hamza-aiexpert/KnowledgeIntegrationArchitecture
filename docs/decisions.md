@@ -85,3 +85,24 @@ Format: **Decision**, then alternatives considered and the reason.
 ## D17. Leak suite ground truth and mutation checks
 - **Decision:** `tests/permissions` uses a hand-written user x document visibility matrix (read off the manifests, not computed by the connector), unique canary strings in restricted documents, every user x 16 probes on search, every user x document on `get_document`, an independent oracle for the hidden count, and five ACL-change scenarios (tighten, loosen, move into a restricted folder, delete a manifest, server-side groups).
 - **Evidence the suite bites:** removing the search ACL filter fails 69 tests; removing the document-level ACL from `get_document` fails all 5 of its tests. Removing only the redundant final re-check changes nothing observable, as designed.
+
+## D18. One `ContextService` facade; every call audited, fail closed
+- **Decision:** `core/service.py` owns identity resolution, policy, validation, retrieval, feedback and auditing. The FastAPI app (and later MCP, UI and CLI) only translate requests and map exceptions to status codes. Every call writes an audit row (user, resolved principals, action, client channel, query, target, returned ids, hidden count, status, duration), including unknown users, invalid input, not-found and errors. If the audit row can't be written, the call fails and returns nothing.
+- **Alternatives:** audit in HTTP middleware (would miss MCP/CLI and couldn't see returned ids); best-effort async audit (could silently drop records).
+- **Reason:** one source of truth for logic; an access that isn't recorded isn't allowed.
+
+## D19. Demo identity over HTTP: `X-OC-User` header, groups never accepted from clients
+- **Decision:** the API reads only a user id from `X-OC-User`; groups come from the server-side directory. Unknown users get 401 with a generic message. `X-OC-Client` is recorded in the audit log as information only, and is never used for access decisions.
+- **Reason:** keeps the trust boundary in the core. Real authentication (SSO/OAuth) replaces only how the user id is established; nothing downstream changes.
+
+## D20. Feedback targets must be visible to the caller; snapshot instead of foreign key
+- **Decision:** feedback is inserted by `INSERT ... SELECT FROM chunks WHERE id = ? AND acl && principals`, so a forbidden or missing chunk gives the same 404 and nothing is stored. Rows keep chunk id, document id, source id and chunk hash, with no foreign key.
+- **Reason:** feedback can't be used to probe for restricted chunk ids, and it survives re-ingest (chunks are rewritten each run) for the Phase 3 curation queue.
+
+## D21. Sources view counts only documents the caller may read
+- **Decision:** `GET /v1/sources` lists every configured source, but document counts, stale counts and the newest-modified time cover only documents visible to the caller.
+- **Known exposure:** source names and descriptions are visible to every demo user. They are admin configuration, not content. If a source name is itself sensitive, a later phase can hide sources with zero visible documents.
+
+## D22. Connection pooling
+- **Decision:** `psycopg_pool.ConnectionPool` (verified psycopg-pool 3.3 API) shared by all query components through a small `Database` wrapper. Ingest and migrations keep direct connections.
+- **Reason:** the API is long-running; one pool per process is the simplest correct setup.

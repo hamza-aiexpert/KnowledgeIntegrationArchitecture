@@ -231,3 +231,53 @@ class DocumentView(BaseModel):
     media_type: str
     freshness: Freshness
     passages: list[DocumentPassage]
+
+
+# -- service-level records --------------------------------------------------------
+
+
+class AuditEntry(BaseModel):
+    """One recorded call into the core service."""
+
+    id: int
+    at: AwareDatetime
+    user_id: str
+    action: str
+    channel: str
+    query: str | None = None
+    target_id: str | None = None
+    returned_ids: list[str] = Field(default_factory=list)
+    hidden_count: int | None = None
+    status: str
+    duration_ms: int | None = None
+
+
+class FeedbackReceipt(BaseModel):
+    """Acknowledgement of stored feedback."""
+
+    feedback_id: int
+    chunk_id: str
+    rating: int
+
+
+class SourceStatus(BaseModel):
+    """A source as one caller sees it: counts cover only documents they may read."""
+
+    id: str
+    kind: str
+    description: str
+    stale_after_days: int
+    last_ingested_at: AwareDatetime | None
+    visible_documents: int
+    stale_documents: int
+    newest_modified_at: AwareDatetime | None
+    status: str
+    """``fresh``, ``has_stale_documents`` or ``never_ingested``."""
+
+
+class DemoUser(BaseModel):
+    """A selectable demo identity (NOT authentication)."""
+
+    user_id: str
+    display_name: str
+    groups: list[str]
