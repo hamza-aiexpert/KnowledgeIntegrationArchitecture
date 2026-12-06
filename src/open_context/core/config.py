@@ -66,6 +66,9 @@ class RetrievalConfig(BaseModel):
     rrf_k: Annotated[int, Field(gt=0)] = 60
     """Reciprocal-rank-fusion constant: score = sum(1 / (rrf_k + rank))."""
     hnsw_ef_search: Annotated[int, Field(gt=0)] = 100
+    report_hidden_count: bool = True
+    """Report how many top-k results were hidden by access rules (a count only).
+    This reveals that matching restricted content exists; disable if unwanted."""
 
 
 class IdentityConfig(BaseModel):

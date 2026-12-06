@@ -71,3 +71,17 @@ Format: **Decision**, then alternatives considered and the reason.
 ## D14. Staleness is computed at query time
 - **Decision:** `is_stale = age_days > stale_after_days`, where age is measured from `source_modified_at` and the threshold is per source (default 180, sample docs 365). Results always also carry `ingested_at`.
 - **Reason:** staleness changes with the clock, not with the data, so storing it would itself go stale.
+
+## D15. "Hidden by access rules" count: integer only, computed in SQL, configurable
+- **Decision:** a second statement ranks the same query with the ACL filter removed, takes the top-k, and returns only `count(*)` of rows whose ACL the caller doesn't hold. On by default (`retrieval.report_hidden_count`).
+- **Alternatives:** count all non-permitted matches (bigger number, a stronger existence signal); compute in Python from unfiltered results (rejected: restricted content would enter application memory).
+- **Reason:** the spec asks for this count. No id, title, snippet or score of a hidden item ever leaves the database, which the leak suite checks on the serialised payload.
+- **Known side channel:** a caller can learn that restricted content matching a query exists (e.g. probing "Project Falcon" shows "3 hidden"). This is inherent to showing a count, and is why it can be turned off.
+
+## D16. `get_document`: "not found" and "forbidden" are indistinguishable
+- **Decision:** returns `None` for both a missing id and a forbidden one. The document row and every chunk are filtered on ACL in SQL.
+- **Reason:** a different answer for forbidden documents would let callers probe which document ids exist.
+
+## D17. Leak suite ground truth and mutation checks
+- **Decision:** `tests/permissions` uses a hand-written user x document visibility matrix (read off the manifests, not computed by the connector), unique canary strings in restricted documents, every user x 16 probes on search, every user x document on `get_document`, an independent oracle for the hidden count, and five ACL-change scenarios (tighten, loosen, move into a restricted folder, delete a manifest, server-side groups).
+- **Evidence the suite bites:** removing the search ACL filter fails 69 tests; removing the document-level ACL from `get_document` fails all 5 of its tests. Removing only the redundant final re-check changes nothing observable, as designed.

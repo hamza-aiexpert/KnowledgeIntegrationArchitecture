@@ -13,6 +13,7 @@ import shutil
 import time
 import uuid
 from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 import psycopg
@@ -30,9 +31,9 @@ def _with_db(url: str, dbname: str) -> str:
     return f"{head}/{dbname}" + (f"?{query}" if query else "")
 
 
-@pytest.fixture
-def db_url() -> Iterator[str]:
-    """URL of a fresh, empty database (dropped after the test)."""
+@contextmanager
+def fresh_database() -> Iterator[str]:
+    """Create a throwaway database and yield its URL; drop it afterwards."""
     admin_url = os.environ.get("OC_TEST_DATABASE_URL")
     if not admin_url:
         pytest.skip("OC_TEST_DATABASE_URL not set (see README: running tests)")
@@ -48,6 +49,20 @@ def db_url() -> Iterator[str]:
             )
 
 
+@pytest.fixture
+def db_url() -> Iterator[str]:
+    """URL of a fresh, empty database for one test."""
+    with fresh_database() as url:
+        yield url
+
+
+@pytest.fixture(scope="module")
+def module_db_url() -> Iterator[str]:
+    """URL of a fresh database shared by one test module (read-only suites)."""
+    with fresh_database() as url:
+        yield url
+
+
 def apply_sample_mtimes(docs: Path) -> None:
     """Set file times from sample_data/modified_dates.yaml (git checkouts reset them)."""
     spec = yaml.safe_load((SAMPLE_DOCS.parent / "modified_dates.yaml").read_text("utf-8"))
@@ -59,10 +74,20 @@ def apply_sample_mtimes(docs: Path) -> None:
             os.utime(f, (now - days * 86400, now - days * 86400))
 
 
-@pytest.fixture
-def text_docs(tmp_path: Path) -> Path:
-    """A writable copy of the sample docs with only text formats (fast, no Docling)."""
-    dest = tmp_path / "docs"
+def copy_text_docs(dest: Path) -> Path:
+    """Copy the sample docs (text formats only: fast, no Docling) with sample mtimes."""
     shutil.copytree(SAMPLE_DOCS, dest, ignore=shutil.ignore_patterns("*.pdf", "*.docx"))
     apply_sample_mtimes(dest)
     return dest
+
+
+@pytest.fixture
+def text_docs(tmp_path: Path) -> Path:
+    """A writable copy of the text-format sample docs for one test."""
+    return copy_text_docs(tmp_path / "docs")
+
+
+@pytest.fixture(scope="module")
+def module_text_docs(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """A copy of the text-format sample docs shared by one test module."""
+    return copy_text_docs(tmp_path_factory.mktemp("docs") / "docs")

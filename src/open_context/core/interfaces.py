@@ -2,7 +2,7 @@
 
 Every pluggable piece of Open Context is described here as a ``Protocol`` so an
 implementation can be replaced without touching callers. Interfaces for later
-slices (AccessPolicy, LLMProvider) are added when those slices land.
+slices (LLMProvider) are added when those slices land.
 """
 
 from __future__ import annotations
@@ -14,6 +14,8 @@ from typing import Protocol, runtime_checkable
 from open_context.core.models import (
     Chunk,
     Document,
+    DocumentView,
+    Identity,
     ParsedDocument,
     RawDocument,
     SearchResults,
@@ -112,5 +114,39 @@ class Retriever(Protocol):
     """
 
     def search(self, query: str, principals: Sequence[str], k: int) -> SearchResults:
-        """Return up to ``k`` permitted hits for ``query``."""
+        """Return up to ``k`` permitted hits for ``query``.
+
+        ``SearchResults.hidden_count`` may report how many of the top ``k``
+        unfiltered results the caller may not see: a count only, never ids,
+        titles or text.
+        """
+        ...
+
+
+class AccessPolicy(Protocol):
+    """Decides which ACL principals a caller holds.
+
+    Queries filter on these principals inside SQL. ``can_read`` exists for
+    defence-in-depth assertions on already-filtered data, never as the primary
+    filter.
+    """
+
+    def principals_for(self, identity: Identity) -> tuple[str, ...]:
+        """Validated principals for ``identity``."""
+        ...
+
+    def can_read(self, identity: Identity, acl: Sequence[str]) -> bool:
+        """True if ``identity`` may read an item with ``acl``."""
+        ...
+
+
+class DocumentReader(Protocol):
+    """Permission-aware access to a whole document."""
+
+    def get_document(self, document_id: str, principals: Sequence[str]) -> DocumentView | None:
+        """The document and its permitted passages, or None.
+
+        None means "not found or not permitted"; the two are deliberately
+        indistinguishable so callers cannot probe for existence.
+        """
         ...

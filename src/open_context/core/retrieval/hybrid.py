@@ -10,13 +10,17 @@ One SQL statement:
 4. Final select joins document/source metadata and re-checks the ACL
    (defence in depth: a chunk can only appear if it passed the filter twice).
 
+Optionally a second statement ranks the same query *without* the ACL filter and
+returns only ``count(*)`` of the top-k rows the caller may not see, for the
+"N results hidden by access rules" notice. It is a deliberate, configurable
+side channel (it reveals that matching restricted content exists, nothing more).
+
 Content the caller may not see is never read into Python, so it cannot leak
 through any client built on top of this.
 """
 
 from __future__ import annotations
 
-import re
 from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
 from typing import Any
@@ -33,11 +37,11 @@ from open_context.core.models import (
     SearchHit,
     SearchResults,
 )
+from open_context.core.policy import validate_principals
 
-_PRINCIPAL_RE = re.compile(r"^(user|group):[a-z0-9][a-z0-9._-]*$")
-
-_SEARCH_SQL = """
-WITH
+# The candidate/fusion part is shared by the search and the hidden-count query.
+# {acl} is substituted with one of two constant fragments below, never with input.
+_RANKED_CTES = """
 q AS (
     -- OR semantics: natural-language questions rarely contain every term.
     SELECT nullif(
@@ -47,7 +51,7 @@ q AS (
 vec AS (
     SELECT c.id, row_number() OVER (ORDER BY c.embedding <=> %(qvec)s::vector) AS rnk
     FROM chunks c
-    WHERE c.acl && %(principals)s::text[]
+    WHERE {acl}
     ORDER BY c.embedding <=> %(qvec)s::vector
     LIMIT %(candidates)s
 ),
@@ -56,7 +60,7 @@ kw AS (
     FROM chunks c, q
     WHERE q.tsq IS NOT NULL
       AND c.tsv @@ q.tsq
-      AND c.acl && %(principals)s::text[]
+      AND {acl}
     ORDER BY ts_rank_cd(c.tsv, q.tsq) DESC, c.id
     LIMIT %(candidates)s
 ),
@@ -72,6 +76,14 @@ fused AS (
     ) u
     GROUP BY id
 )
+"""
+_ACL_PERMITTED = "c.acl && %(principals)s::text[]"
+_ACL_ALL = "TRUE"
+
+_SEARCH_SQL = (
+    "WITH"
+    + _RANKED_CTES.format(acl=_ACL_PERMITTED)
+    + """
 SELECT c.id AS chunk_id, c.document_id, c.source_id, c.source_uri, c.text, c.location,
        c.source_modified_at, c.ingested_at,
        d.title AS document_title, s.stale_after_days,
@@ -84,6 +96,20 @@ WHERE c.acl && %(principals)s::text[]
 ORDER BY f.score DESC, c.id
 LIMIT %(k)s
 """
+)
+
+# Counts how many of the top-k *unfiltered* results the caller may not see.
+# It returns a single integer: no id, title or text of a hidden item leaves SQL.
+_HIDDEN_COUNT_SQL = (
+    "WITH"  # noqa: S608 - assembled once at import from constants; no caller input
+    + _RANKED_CTES.format(acl=_ACL_ALL)
+    + """,
+top AS (SELECT id FROM fused ORDER BY score DESC, id LIMIT %(k)s)
+SELECT count(*) AS hidden
+FROM top JOIN chunks c ON c.id = top.id
+WHERE NOT (c.acl && %(principals)s::text[])
+"""
+)
 
 
 def _vec_literal(v: Sequence[float]) -> str:
@@ -131,12 +157,9 @@ class HybridRetriever:
     def search(self, query: str, principals: Sequence[str], k: int) -> SearchResults:
         """See ``Retriever.search``."""
         query = query.strip()
-        principals = list(principals)
-        for p in principals:
-            if not _PRINCIPAL_RE.fullmatch(p):
-                raise ValueError(f"invalid principal {p!r}")
+        principals = list(validate_principals(principals))
         if not query or not principals:
-            return SearchResults(query=query, hits=[])
+            return SearchResults(query=query, hits=[], hidden_count=None)
         k = max(1, min(k, self._cfg.max_k))
         params: dict[str, Any] = {
             "query": query,
@@ -155,6 +178,10 @@ class HybridRetriever:
                 (str(self._cfg.hnsw_ef_search),),
             )
             rows = conn.execute(_SEARCH_SQL, params).fetchall()
+            hidden: int | None = None
+            if self._cfg.report_hidden_count:
+                row = conn.execute(_HIDDEN_COUNT_SQL, params).fetchone()
+                hidden = int(row["hidden"]) if row else 0
 
         now = self._clock()
         hits = []
@@ -181,4 +208,4 @@ class HybridRetriever:
                     ),
                 )
             )
-        return SearchResults(query=query, hits=hits)
+        return SearchResults(query=query, hits=hits, hidden_count=hidden)

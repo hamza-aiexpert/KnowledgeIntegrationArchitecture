@@ -207,3 +207,27 @@ class SearchResults(BaseModel):
 
     query: str
     hits: list[SearchHit]
+    hidden_count: int | None = None
+    """How many of the top-k results *without* access filtering the caller may not
+    see. Only a number ever leaves the database; None when reporting is disabled."""
+
+
+class DocumentPassage(BaseModel):
+    """One permitted passage (chunk) of a document, in reading order."""
+
+    chunk_id: str
+    ordinal: int
+    text: str
+    citation: Citation
+
+
+class DocumentView(BaseModel):
+    """A whole document as one caller may see it."""
+
+    document_id: str
+    title: str
+    source_id: str
+    source_uri: str
+    media_type: str
+    freshness: Freshness
+    passages: list[DocumentPassage]

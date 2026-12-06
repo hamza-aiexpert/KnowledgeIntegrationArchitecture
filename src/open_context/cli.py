@@ -19,6 +19,7 @@ from open_context.core.embeddings import build_embedder
 from open_context.core.identity import IdentityDirectory
 from open_context.core.ingest.pipeline import IngestPipeline
 from open_context.core.parsers import ParserRegistry
+from open_context.core.policy import PrincipalOverlapPolicy
 from open_context.core.retrieval.hybrid import HybridRetriever
 from open_context.core.store.pg_store import PgStore
 
@@ -69,8 +70,13 @@ def cmd_search(settings: Settings, user: str, query: str, k: int) -> int:
     retriever = HybridRetriever(
         settings.database.url, build_embedder(settings.embedding), settings.retrieval
     )
-    results = retriever.search(query, identity.principals, k)
-    print(f"{identity.display_name}: {len(results.hits)} hit(s) for {query!r}")
+    results = retriever.search(query, PrincipalOverlapPolicy().principals_for(identity), k)
+    hidden = (
+        f", {results.hidden_count} hidden by access rules"
+        if results.hidden_count is not None
+        else ""
+    )
+    print(f"{identity.display_name}: {len(results.hits)} hit(s) for {query!r}{hidden}")
     for i, h in enumerate(results.hits, 1):
         f = h.freshness
         stale = "  [STALE]" if f.is_stale else ""
