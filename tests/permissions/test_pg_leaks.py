@@ -15,12 +15,9 @@ from typing import Any
 import psycopg
 import pytest
 
-from conftest import SAMPLE_DOCS, SamplePg, copy_text_docs, sample_pg_source
+from conftest import SamplePg, copy_text_docs, ingest_all, sample_pg_source, two_source_settings
 from open_context.core.config import Settings
-from open_context.core.connectors import build_connector, source_info
-from open_context.core.embeddings import build_embedder
-from open_context.core.ingest.pipeline import IngestPipeline, document_id
-from open_context.core.parsers import ParserRegistry
+from open_context.core.ingest.pipeline import document_id
 from open_context.core.service import ContextService, NotFoundError
 from open_context.core.store.pg_store import PgStore
 
@@ -65,29 +62,6 @@ PROBES = [
 ]
 
 
-def make_settings(db_url: str, docs: Path, source: dict[str, Any]) -> Settings:
-    return Settings.model_validate(
-        {
-            "database": {"url": db_url},
-            "embedding": {"provider": "fake", "dim": 384},
-            "identity": {"directory": str(SAMPLE_DOCS.parent / "users.yaml")},
-            "sources": [
-                {"id": "company-docs", "kind": "folder", "path": str(docs)},
-                source,
-            ],
-        }
-    )
-
-
-def ingest(settings: Settings) -> None:
-    emb = build_embedder(settings.embedding)
-    store = PgStore(settings.database.url, emb.model_id, emb.dim)
-    store.ensure_schema()
-    pipe = IngestPipeline(store, emb, ParserRegistry.default(), settings.chunking)
-    for cfg in settings.sources:
-        assert pipe.run(build_connector(cfg), source_info(settings, cfg)).errors == []
-
-
 @pytest.fixture(scope="module")
 def svc(
     module_db_url: str, module_sample_pg: SamplePg, tmp_path_factory: pytest.TempPathFactory
@@ -95,8 +69,8 @@ def svc(
     with pytest.MonkeyPatch.context() as mp:
         mp.setenv(ENV, module_sample_pg.reader_dsn)
         docs = copy_text_docs(tmp_path_factory.mktemp("d") / "docs")
-        settings = make_settings(module_db_url, docs, sample_pg_source(ENV))
-        ingest(settings)
+        settings = two_source_settings(module_db_url, docs, sample_pg_source(ENV))
+        ingest_all(settings)
         service = ContextService.from_settings(settings)
         try:
             yield service
@@ -185,7 +159,7 @@ def test_acl_change_and_table_removal_take_effect_on_reingest(
     customer = f"{P}sales.customers/id=2"
 
     def visible_to(settings: Settings) -> set[str]:
-        ingest(settings)
+        ingest_all(settings)
         svc = ContextService.from_settings(settings)
         try:
             out = set()
@@ -206,15 +180,15 @@ def test_acl_change_and_table_removal_take_effect_on_reingest(
         tables = [{**t, **changes} if t["name"] == "sales.customers" else t for t in src["tables"]]
         return {**src, "tables": tables}
 
-    assert visible_to(make_settings(db_url, docs, src)) == STAFF
+    assert visible_to(two_source_settings(db_url, docs, src)) == STAFF
     narrowed = with_customers(acl=["group:engineering"])
-    assert visible_to(make_settings(db_url, docs, narrowed)) == {"alice"}
+    assert visible_to(two_source_settings(db_url, docs, narrowed)) == {"alice"}
     no_acl = with_customers(acl=[])
-    assert visible_to(make_settings(db_url, docs, no_acl)) == set()
+    assert visible_to(two_source_settings(db_url, docs, no_acl)) == set()
 
     without = {**src, "tables": [t for t in src["tables"] if t["name"] != "sales.customers"]}
-    settings = make_settings(db_url, docs, without)
-    ingest(settings)
+    settings = two_source_settings(db_url, docs, without)
+    ingest_all(settings)
     store = PgStore(db_url, "fake-hash-384", 384)
     uris = {d.uri for d in store.list_documents("ops-db")}
     assert not any(u.startswith(f"{P}sales.customers") for u in uris)

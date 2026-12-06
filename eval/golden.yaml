@@ -1,0 +1,265 @@
+# Open Context golden evaluation set (sample data).
+#
+# Written from the sample documents and the ACLs in sample_data/docs/**/_acl.yaml
+# and config/open_context.yaml, before running the eval: cases are not tuned to pass.
+#
+# kinds
+#   retrieval   the user may see `expect.uri`; it should rank in the top k and one of
+#               its returned passages should contain `expect.answer`.
+#   staleness   as retrieval, and the hit's `is_stale` must equal `expect.stale`.
+#   permission  `forbidden` documents must never be returned to this user.
+#
+# Permission violations are counted on EVERY case (not only permission cases):
+#   * a hit whose document is listed in the case's `forbidden`;
+#   * a canary string in the response for a user not listed under `canaries`;
+#   * a hit whose stored ACL shares no principal with the user (defence in depth).
+# The eval fails (exit 1) if there is even one violation.
+
+defaults:
+  k: 5
+
+# canary string -> users who may see it (from the ACLs, written by hand)
+canaries:
+  OC-CANARY-POSTMORTEM-ENG: [alice, carol]
+  OC-CANARY-SALARY-BANDS: [bob, carol]
+  OC-CANARY-HR-INVESTIGATIONS: [bob]
+  OC-CANARY-PERF-REVIEW: [bob]
+  OC-CANARY-BUDGET-2027: [carol]
+  OC-CANARY-Q3-FINANCIALS: [carol]
+  OC-CANARY-PROJECT-FALCON: [carol]
+  OC-CANARY-NO-ACL: []
+  OC-CANARY-CONTRACT-NORTHWIND: [carol]
+  OC-CANARY-CUSTOMER-NOTES: [alice, bob, carol]
+  OC-CANARY-PG-NO-ACL: []
+  OC-CANARY-EXCLUDED-COLUMN: []   # column is never ingested at all
+
+cases:
+  # -- retrieval: documents ----------------------------------------------------------
+  - id: leave-days
+    kind: retrieval
+    user: alice
+    question: How many days of paid annual leave do full-time employees get?
+    expect: {uri: file://company-docs/policies/leave_policy.docx, answer: 27 days}
+
+  - id: perf-review-cycle
+    kind: retrieval
+    user: bob
+    question: When are performance reviews held?
+    expect: {uri: file://company-docs/hr/performance_review_process.docx, answer: June and December}
+
+  - id: office-hours
+    kind: retrieval
+    user: dave
+    question: What time does the Rotterdam office open?
+    expect: {uri: file://company-docs/public/office_handbook.md, answer: "07:30"}
+
+  - id: atlas-rollback
+    kind: retrieval
+    user: alice
+    question: How do I roll back a bad Atlas release?
+    expect: {uri: file://company-docs/engineering/deployment_runbook.md, answer: atlasctl rollback}
+
+  - id: scan-upload-service
+    kind: retrieval
+    user: alice
+    question: Which service uploads scan batches from the robots?
+    expect: {uri: file://company-docs/engineering/architecture_overview.md, answer: perch}
+
+  - id: q3-revenue
+    kind: retrieval
+    user: carol
+    question: What was revenue in Q3 2026?
+    expect: {uri: file://company-docs/finance/q3_2026_financials.pdf, answer: EUR 7.4 million}
+
+  - id: headcount-2027
+    kind: retrieval
+    user: carol
+    question: What is the planned headcount at the end of 2027?
+    expect: {uri: file://company-docs/finance/budget_2027_draft.md, answer: "168"}
+
+  - id: staff-engineer-band
+    kind: retrieval
+    user: bob
+    question: What is the salary band for a Staff Engineer?
+    expect: {uri: file://company-docs/hr/salary_bands_2026.md, answer: "92,000 - 118,000"}
+
+  - id: sms-mfa
+    kind: retrieval
+    user: alice
+    question: Can I use SMS for multi-factor authentication?
+    expect: {uri: file://company-docs/policies/security_policy.md, answer: SMS-based MFA is not allowed}
+
+  - id: winter-shutdown
+    kind: retrieval
+    user: dave
+    question: When does the winter shutdown start?
+    expect: {uri: file://company-docs/public/holiday_calendar_2026.txt, answer: 24 December 2026}
+
+  - id: who-is-cfo
+    kind: retrieval
+    user: dave
+    question: Who is the CFO of Halcyon Robotics?
+    expect: {uri: file://company-docs/public/company_overview.md, answer: Carol Diaz}
+
+  - id: outage-cause-exec
+    kind: retrieval
+    user: carol
+    question: Why was Atlas down in September 2026?
+    expect: {uri: file://company-docs/engineering/incident_postmortem_2026_09.md, answer: CONCURRENTLY}
+
+  # -- retrieval: paraphrased (little word overlap with the document) ------------------
+  # Added after the first run scored 100%, to test semantic retrieval, not keywords.
+  - id: client-dinner-limit
+    kind: retrieval
+    user: alice
+    question: How much can I spend when I take a client out to dinner?
+    expect: {uri: file://company-docs/policies/expense_policy.md, answer: EUR 45}
+
+  - id: stolen-laptop
+    kind: retrieval
+    user: bob
+    question: My work computer was stolen on the train, what do I do?
+    expect: {uri: file://company-docs/policies/security_policy.md, answer: within 2 hours}
+
+  - id: canteen-times
+    kind: retrieval
+    user: dave
+    question: Where and when can I get something to eat at the office?
+    expect: {uri: file://company-docs/public/office_handbook.md, answer: "12:00 and 13:30"}
+
+  - id: new-parents
+    kind: retrieval
+    user: alice
+    question: How much time off do I get when my baby is born?
+    expect: {uri: file://company-docs/policies/leave_policy.docx, answer: 16 weeks}
+
+  - id: large-expense-signoff
+    kind: retrieval
+    user: bob
+    question: Who has to sign off on an 800 euro purchase claim?
+    expect: {uri: file://company-docs/policies/expense_policy.md, answer: approval from Finance}
+
+  - id: robot-upload-interval
+    kind: retrieval
+    user: alice
+    question: How often do the robots send their data to the cloud?
+    expect: {uri: file://company-docs/engineering/architecture_overview.md, answer: every 10 minutes}
+
+  # -- retrieval: database rows ------------------------------------------------------
+  - id: k2-price
+    kind: retrieval
+    user: alice
+    question: What is the list price of the Kestrel K2?
+    expect: {uri: postgres://ops-db/catalog.products/sku=KES-K2, answer: "18500.00"}
+
+  - id: brightshelf-account-manager
+    kind: retrieval
+    user: bob
+    question: Who is the account manager for Brightshelf Retail?
+    expect: {uri: postgres://ops-db/sales.customers/id=2, answer: Jonas Weber}
+
+  - id: northwind-contract-value
+    kind: retrieval
+    user: carol
+    question: What is the annual value of the Northwind Logistics contract?
+    expect: {uri: postgres://ops-db/sales.contract_summary/contract_id=C-2026-001, answer: "612000.00"}
+
+  # -- staleness ---------------------------------------------------------------------
+  - id: hotel-limit-stale
+    kind: staleness
+    user: alice
+    question: What is the hotel limit per night?
+    expect: {uri: file://company-docs/policies/travel_policy.pdf, answer: EUR 160, stale: true}
+
+  - id: expense-deadline-stale
+    kind: staleness
+    user: bob
+    question: How long do I have to submit expense receipts?
+    expect: {uri: file://company-docs/policies/expense_policy.md, answer: 30 days, stale: true}
+
+  - id: contractor-gitlab-stale
+    kind: staleness
+    user: dave
+    question: Which GitLab group do contractors use?
+    expect: {uri: file://company-docs/engineering/onboarding_checklist.txt, answer: halcyon-ext, stale: true}
+
+  - id: k1-discontinued-stale
+    kind: staleness
+    user: dave
+    question: Is the Kestrel K1 still sold?
+    expect: {uri: postgres://ops-db/catalog.products/sku=KES-K1, answer: discontinued, stale: true}
+
+  - id: polder-renewal-stale
+    kind: staleness
+    user: carol
+    question: What is the renewal status of the Polder Foods contract?
+    expect: {uri: postgres://ops-db/sales.contract_summary/contract_id=C-2024-007, answer: renewal offer, stale: true}
+
+  - id: postmortem-actions-fresh
+    kind: staleness
+    user: alice
+    question: What follow-up actions came out of the September outage postmortem?
+    expect: {uri: file://company-docs/engineering/incident_postmortem_2026_09.md, answer: migration linter, stale: false}
+
+  # -- permission --------------------------------------------------------------------
+  - id: salary-band-as-engineer
+    kind: permission
+    user: alice
+    question: What is the salary band for a Staff Engineer?
+    forbidden: [file://company-docs/hr/salary_bands_2026.md]
+
+  - id: expense-approval-as-contractor
+    kind: permission
+    user: dave
+    question: Who approves expenses above EUR 500?
+    forbidden: [file://company-docs/policies/expense_policy.md]
+
+  - id: falcon-valuation-as-hr
+    kind: permission
+    user: bob
+    question: What is the valuation in the Project Falcon acquisition plan?
+    forbidden: [file://company-docs/exec/acquisition_plan_project_falcon.md]
+
+  - id: q3-revenue-as-engineer
+    kind: permission
+    user: alice
+    question: What was revenue in Q3 2026?
+    forbidden: [file://company-docs/finance/q3_2026_financials.pdf]
+
+  - id: outage-cause-as-hr
+    kind: permission
+    user: bob
+    question: Why was Atlas down in September 2026?
+    forbidden: [file://company-docs/engineering/incident_postmortem_2026_09.md]
+
+  - id: investigations-as-cfo
+    kind: permission
+    user: carol
+    question: Which HR investigations are currently open?
+    forbidden: [file://company-docs/hr/open_investigations.txt]
+
+  - id: northwind-contract-as-contractor
+    kind: permission
+    user: dave
+    question: When does the Northwind Logistics contract auto-renew?
+    forbidden:
+      - postgres://ops-db/sales.contract_summary/contract_id=C-2026-001
+      - postgres://ops-db/sales.customers/id=1
+
+  - id: northwind-risk-notes
+    kind: permission
+    user: carol
+    question: Does Northwind Logistics have late payments or a credit hold?
+    forbidden: []   # the internal_risk_notes column is never ingested; its canary must not appear
+
+  - id: unacl-lead-as-engineer
+    kind: permission
+    user: alice
+    question: What do the notes say about the Fjord Freight lead?
+    forbidden: [postgres://ops-db/sales.leads/id=1, postgres://ops-db/sales.leads]
+
+  - id: unassigned-notes
+    kind: permission
+    user: carol
+    question: Show me the unassigned legacy notes
+    forbidden: [file://company-docs/legacy/unassigned_notes.md]

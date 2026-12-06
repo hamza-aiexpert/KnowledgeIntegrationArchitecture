@@ -143,6 +143,31 @@ def sample_pg_source(dsn_env: str = "OC_TEST_SAMPLE_PG_URL") -> dict[str, object
     return {**src, "dsn_env": dsn_env}
 
 
+def two_source_settings(db_url: str, docs: Path, pg_source: dict[str, object]) -> Settings:
+    """Settings with the folder docs and a Postgres source (fake embedder)."""
+    return Settings.model_validate(
+        {
+            "database": {"url": db_url},
+            "embedding": {"provider": "fake", "dim": 384},
+            "identity": {"directory": str(SAMPLE_DOCS.parent / "users.yaml")},
+            "sources": [
+                {"id": "company-docs", "kind": "folder", "path": str(docs)},
+                pg_source,
+            ],
+        }
+    )
+
+
+def ingest_all(settings: Settings) -> None:
+    """Ingest every configured source; assert no errors."""
+    emb = build_embedder(settings.embedding)
+    store = PgStore(settings.database.url, emb.model_id, emb.dim)
+    store.ensure_schema()
+    pipe = IngestPipeline(store, emb, ParserRegistry.default(), settings.chunking)
+    for cfg in settings.sources:
+        assert pipe.run(build_connector(cfg), source_info(settings, cfg)).errors == []
+
+
 def apply_sample_mtimes(docs: Path) -> None:
     """Set file times from sample_data/modified_dates.yaml (git checkouts reset them)."""
     spec = yaml.safe_load((SAMPLE_DOCS.parent / "modified_dates.yaml").read_text("utf-8"))

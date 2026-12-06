@@ -4,6 +4,7 @@ Commands:
   oc init-db              create/migrate the store schema
   oc ingest [--source ID] ingest all (or one) configured sources
   oc search --as USER Q   permission-filtered hybrid search (for manual checks)
+  oc eval [--golden F] [-k N] [--json F]  run the golden eval and print a table
   oc api [--host H --port P]  run the FastAPI service
   oc mcp [--transport stdio|streamable-http] [--api-url URL]  run the MCP server
   oc ui [--api-url URL] [--host H --port P]  run the Gradio UI
@@ -104,6 +105,56 @@ def cmd_search(settings: Settings, user: str, query: str, k: int) -> int:
     return 0
 
 
+def cmd_eval(
+    settings: Settings,
+    golden_path: Path,
+    k: int | None,
+    json_out: Path | None,
+    min_hit_rate: float | None,
+) -> int:
+    """Run the golden set through the core service and print the report table.
+
+    Exit 1 on any permission violation, any errored case, or a hit rate below
+    ``min_hit_rate``.
+    """
+    import json
+
+    from open_context.core.service import ContextService
+    from open_context.eval.golden import GoldenSet
+    from open_context.eval.report import format_report
+    from open_context.eval.runner import Evaluator, pg_acl_lookup
+
+    golden = GoldenSet.load(golden_path)
+    if k is not None:
+        golden.defaults.k = k
+    directory = IdentityDirectory.from_yaml(settings.identity.directory)
+    policy = PrincipalOverlapPolicy()
+    service = ContextService.from_settings(settings)
+    try:
+        with Database(settings.database.url, max_size=2) as db:
+            evaluator = Evaluator(
+                service,
+                lambda user: policy.principals_for(directory.resolve(user)),
+                pg_acl_lookup(db),
+            )
+            report = evaluator.run(golden)
+    finally:
+        service.close()
+    print(format_report(report, golden.defaults.k))
+    if json_out is not None:
+        json_out.write_text(json.dumps(report.as_dict(), indent=2), encoding="utf-8")
+        print(f"\nJSON report written to {json_out}")
+    hit, n = report.hits
+    rc = 0
+    if report.violations or report.errors:
+        rc = 1
+    if min_hit_rate is not None and n and hit / n < min_hit_rate:
+        print(f"hit rate {hit / n:.3f} is below --min-hit-rate {min_hit_rate}", file=sys.stderr)
+        rc = 1
+    print("\nRESULT:", "PASS" if rc == 0 else "FAIL")
+    return rc
+
+
 def cmd_api(host: str, port: int) -> int:
     """Run the API with uvicorn (config from OC_CONFIG / --config)."""
     import uvicorn
@@ -138,6 +189,11 @@ def main(argv: list[str] | None = None) -> int:
     p_s.add_argument("--as", dest="user", required=True, help="demo user id")
     p_s.add_argument("-k", type=int, default=5)
     p_s.add_argument("query")
+    p_ev = sub.add_parser("eval", help="run the golden evaluation and print a table")
+    p_ev.add_argument("--golden", type=Path, default=Path("eval/golden.yaml"))
+    p_ev.add_argument("-k", type=int, default=None, help="results per question (default: file)")
+    p_ev.add_argument("--json", dest="json_out", type=Path, default=None, help="also write JSON")
+    p_ev.add_argument("--min-hit-rate", type=float, default=None, help="fail below this hit@k")
     p_api = sub.add_parser("api", help="run the FastAPI service")
     p_api.add_argument("--host", default="127.0.0.1")
     p_api.add_argument("--port", type=int, default=8000)
@@ -173,6 +229,8 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_search(settings, args.user, args.query, args.k)
     if args.cmd == "api":
         return cmd_api(args.host, args.port)
+    if args.cmd == "eval":
+        return cmd_eval(settings, args.golden, args.k, args.json_out, args.min_hit_rate)
     return cmd_ingest(settings, args.source)
 
 

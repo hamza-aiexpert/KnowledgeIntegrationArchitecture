@@ -157,3 +157,19 @@ Format: **Decision**, then alternatives considered and the reason.
 ## D34. Postgres snapshot failures fail closed
 - **Decision:** a missing table or column, or a failed connection, raises before that table's rows are yielded. The run aborts: nothing is removed and the source isn't marked ingested. `oc ingest` reports the source as ABORTED, continues with the other sources and exits 1.
 - **Reason:** same rule as D5 and malformed `_acl.yaml` manifests (D6): a broken source must never silently drop or loosen access.
+
+## D35. Eval runs through `ContextService`, the same path as every client
+- **Decision:** `oc eval` asks each golden question through `ContextService.search` with channel `eval`, so it measures what the API, MCP and UI return. Every eval call is audited like any other.
+- **Alternatives:** calling the retriever directly (rejected: it would skip identity resolution and validation, which are part of what must not leak).
+
+## D36. Permission violations are counted on every case, three independent ways
+- **Decision:** for every case (not only permission cases), a violation is: (1) a hit from a document the case lists as `forbidden`; (2) a canary string in the response for a user the golden file does not allow (the echoed query is excluded); (3) a hit whose stored document ACL, read straight from the store, shares no principal with the user. Any violation, or any errored case, makes `oc eval` exit 1.
+- **Reason:** (1) and (2) are hand-written ground truth, independent of the code; (3) catches retrieval-filter bugs on questions nobody thought to mark. A test swaps in a retriever that ignores ACLs and checks that every violation kind is reported.
+
+## D37. Retrieval metrics: hit@k, answer@k, MRR; no LLM judge
+- **Decision:** hit@k (expected document in the top k), answer@k (expected text in one of that document's returned passages, whitespace- and case-insensitive), MRR, and staleness-flag accuracy. `--min-hit-rate` turns hit@k into a gate. `--json` writes the full report.
+- **Reason:** Phase 1 has no LLM, and string checks are deterministic and cheap. With 35 sample documents hit@5 saturates, so MRR is the more sensitive signal (see `docs/eval_results.md`).
+
+## D38. Golden set written from the documents, not from results
+- **Decision:** `eval/golden.yaml` was written from the sample documents and ACLs before the first run. After the first run scored 100%, six paraphrased questions with little word overlap were added (also before running them); no case was changed to pass.
+- **Reason:** an eval tuned to its results measures nothing.
