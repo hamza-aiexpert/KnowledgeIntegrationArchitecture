@@ -56,3 +56,18 @@ Format: **Decision**, then alternatives considered and the reason.
 ## D11. Logical source URIs
 - **Decision:** folder documents get URIs like `file://company-docs/hr/salary_bands_2026.md` (source id + relative path), not absolute host paths.
 - **Reason:** stable across machines and containers, and doesn't leak host filesystem layout to clients.
+
+## D12. Hybrid retrieval in one SQL statement with reciprocal-rank fusion
+- **Decision:** vector candidates (pgvector cosine, HNSW) and keyword candidates (Postgres full-text, `ts_rank_cd`) are each limited to 50, then fused with RRF (`1/(60 + rank)`), all in one query. Keyword matching uses OR over the stemmed query terms.
+- **Alternatives:** BM25 via an extension (ParadeDB `pg_search`) or OpenSearch; weighted score blending; AND semantics (`websearch_to_tsquery`).
+- **Reason:** RRF needs no score normalisation across two very different scorers. One statement means the ACL predicate sits in both candidate lists and cannot be skipped. AND semantics almost never match natural-language questions. Native BM25 can be evaluated later behind the `Retriever` interface if the eval shows keyword ranking is the weak spot.
+
+## D13. ACL filter placement and filtered-vector recall
+- **Decision:** the ACL predicate (`chunks.acl && caller_principals`) is in the WHERE clause of both candidate lists and again on the final join. Every query sets `hnsw.iterative_scan = strict_order` (pgvector ≥ 0.8) and `hnsw.ef_search = 100` for its own transaction only.
+- **Alternatives:** filter results in Python after retrieval (rejected: content would reach application memory and recall would collapse); partial HNSW index per group (doesn't scale with group count).
+- **Reason:** permission filtering happens inside retrieval, never after. Without iterative scan, a caller who can see little would get few or no vector results, because HNSW returns ~ef_search neighbours before filtering. For selective ACLs the planner already uses the ACL GIN index and does an exact search. A test forces the HNSW path and fails (0 of 5 results) if iterative scan is turned off.
+- **Limit:** `hnsw.max_scan_tuples` (default 20,000) caps how far an iterative scan goes, so for very large corpora with very selective ACLs the vector list can still come back short. The keyword list and GIN path are unaffected. This is a recall limit, never a leak.
+
+## D14. Staleness is computed at query time
+- **Decision:** `is_stale = age_days > stale_after_days`, where age is measured from `source_modified_at` and the threshold is per source (default 180, sample docs 365). Results always also carry `ingested_at`.
+- **Reason:** staleness changes with the clock, not with the data, so storing it would itself go stale.

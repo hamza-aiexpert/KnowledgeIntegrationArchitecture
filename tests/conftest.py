@@ -10,12 +10,14 @@ from __future__ import annotations
 
 import os
 import shutil
+import time
 import uuid
 from collections.abc import Iterator
 from pathlib import Path
 
 import psycopg
 import pytest
+import yaml
 from psycopg import sql
 
 REPO = Path(__file__).resolve().parent.parent
@@ -46,9 +48,21 @@ def db_url() -> Iterator[str]:
             )
 
 
+def apply_sample_mtimes(docs: Path) -> None:
+    """Set file times from sample_data/modified_dates.yaml (git checkouts reset them)."""
+    spec = yaml.safe_load((SAMPLE_DOCS.parent / "modified_dates.yaml").read_text("utf-8"))
+    overrides = {k: int(v) for k, v in (spec.get("files") or {}).items()}
+    now = time.time()
+    for f in docs.rglob("*"):
+        if f.is_file() and f.name != "_acl.yaml":
+            days = overrides.get(f.relative_to(docs).as_posix(), int(spec["default_days_ago"]))
+            os.utime(f, (now - days * 86400, now - days * 86400))
+
+
 @pytest.fixture
 def text_docs(tmp_path: Path) -> Path:
     """A writable copy of the sample docs with only text formats (fast, no Docling)."""
     dest = tmp_path / "docs"
     shutil.copytree(SAMPLE_DOCS, dest, ignore=shutil.ignore_patterns("*.pdf", "*.docx"))
+    apply_sample_mtimes(dest)
     return dest

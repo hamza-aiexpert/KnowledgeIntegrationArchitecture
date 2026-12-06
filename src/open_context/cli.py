@@ -3,6 +3,7 @@
 Commands:
   oc init-db              create/migrate the store schema
   oc ingest [--source ID] ingest all (or one) configured sources
+  oc search --as USER Q   permission-filtered hybrid search (for manual checks)
 """
 
 from __future__ import annotations
@@ -15,8 +16,10 @@ from pathlib import Path
 from open_context.core.config import Settings, load_settings
 from open_context.core.connectors import build_connector, source_info
 from open_context.core.embeddings import build_embedder
+from open_context.core.identity import IdentityDirectory
 from open_context.core.ingest.pipeline import IngestPipeline
 from open_context.core.parsers import ParserRegistry
+from open_context.core.retrieval.hybrid import HybridRetriever
 from open_context.core.store.pg_store import PgStore
 
 
@@ -60,6 +63,27 @@ def cmd_ingest(settings: Settings, only: str | None) -> int:
     return rc
 
 
+def cmd_search(settings: Settings, user: str, query: str, k: int) -> int:
+    """Run a search as a demo user and print hits with citation and freshness."""
+    identity = IdentityDirectory.from_yaml(settings.identity.directory).resolve(user)
+    retriever = HybridRetriever(
+        settings.database.url, build_embedder(settings.embedding), settings.retrieval
+    )
+    results = retriever.search(query, identity.principals, k)
+    print(f"{identity.display_name}: {len(results.hits)} hit(s) for {query!r}")
+    for i, h in enumerate(results.hits, 1):
+        f = h.freshness
+        stale = "  [STALE]" if f.is_stale else ""
+        snippet = " ".join(h.text.split())[:110]
+        print(
+            f"{i:>2}. {h.citation.label}  (score {h.score:.4f}, "
+            f"vec#{h.vector_rank} kw#{h.keyword_rank})"
+        )
+        print(f"    modified {f.source_modified_at:%Y-%m-%d} ({f.age_days}d){stale}")
+        print(f"    {snippet}")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     """Entry point for the ``oc`` script."""
     ap = argparse.ArgumentParser(prog="oc", description="Open Context CLI")
@@ -69,6 +93,10 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("init-db", help="create or migrate the store schema")
     p_ing = sub.add_parser("ingest", help="ingest configured sources")
     p_ing.add_argument("--source", default=None, help="only this source id")
+    p_s = sub.add_parser("search", help="search as a demo user")
+    p_s.add_argument("--as", dest="user", required=True, help="demo user id")
+    p_s.add_argument("-k", type=int, default=5)
+    p_s.add_argument("query")
     args = ap.parse_args(argv)
 
     logging.basicConfig(
@@ -78,6 +106,8 @@ def main(argv: list[str] | None = None) -> int:
     settings = load_settings(args.config)
     if args.cmd == "init-db":
         return cmd_init_db(settings)
+    if args.cmd == "search":
+        return cmd_search(settings, args.user, args.query, args.k)
     return cmd_ingest(settings, args.source)
 
 

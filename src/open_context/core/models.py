@@ -162,3 +162,48 @@ class IngestReport(BaseModel):
     errors: list[str] = Field(default_factory=list)
     started_at: AwareDatetime
     finished_at: AwareDatetime | None = None
+
+
+# -- retrieval results ------------------------------------------------------------
+
+
+class Citation(BaseModel):
+    """Where a result came from, precise enough for a human to check it."""
+
+    source_id: str
+    source_uri: str
+    document_id: str
+    document_title: str
+    location: Location
+    label: str
+    """Ready-to-display citation, e.g. ``Travel Policy, p. 2, Hotels and per diem``."""
+
+
+class Freshness(BaseModel):
+    """How current a result is, relative to its source's staleness threshold."""
+
+    source_modified_at: AwareDatetime
+    ingested_at: AwareDatetime
+    age_days: int
+    stale_after_days: int
+    is_stale: bool
+
+
+class SearchHit(BaseModel):
+    """One permitted search result. Never constructed for content the caller may not see."""
+
+    chunk_id: str
+    document_id: str
+    text: str
+    score: float
+    vector_rank: int | None
+    keyword_rank: int | None
+    citation: Citation
+    freshness: Freshness
+
+
+class SearchResults(BaseModel):
+    """Results of one search call."""
+
+    query: str
+    hits: list[SearchHit]

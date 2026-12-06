@@ -2,7 +2,7 @@
 
 Every pluggable piece of Open Context is described here as a ``Protocol`` so an
 implementation can be replaced without touching callers. Interfaces for later
-slices (Retriever, AccessPolicy, LLMProvider) are added when those slices land.
+slices (AccessPolicy, LLMProvider) are added when those slices land.
 """
 
 from __future__ import annotations
@@ -11,7 +11,14 @@ from collections.abc import Iterator, Sequence
 from datetime import datetime
 from typing import Protocol, runtime_checkable
 
-from open_context.core.models import Chunk, Document, ParsedDocument, RawDocument, SourceInfo
+from open_context.core.models import (
+    Chunk,
+    Document,
+    ParsedDocument,
+    RawDocument,
+    SearchResults,
+    SourceInfo,
+)
 
 
 @runtime_checkable
@@ -93,4 +100,17 @@ class DocumentStore(Protocol):
 
     def list_chunks(self, document_id: str) -> list[Chunk]:
         """All chunks of a document (internal/admin use; not permission-filtered)."""
+        ...
+
+
+class Retriever(Protocol):
+    """Permission-aware search.
+
+    ``principals`` are the caller's resolved ACL principals. Implementations MUST
+    apply them inside the query that selects and ranks candidates, never by
+    filtering results afterwards, and MUST return nothing for empty principals.
+    """
+
+    def search(self, query: str, principals: Sequence[str], k: int) -> SearchResults:
+        """Return up to ``k`` permitted hits for ``query``."""
         ...

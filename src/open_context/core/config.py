@@ -56,6 +56,18 @@ class FreshnessConfig(BaseModel):
     default_stale_after_days: Annotated[int, Field(gt=0)] = 180
 
 
+class RetrievalConfig(BaseModel):
+    """Hybrid search tuning."""
+
+    default_k: Annotated[int, Field(gt=0)] = 8
+    max_k: Annotated[int, Field(gt=0)] = 50
+    candidates: Annotated[int, Field(gt=0)] = 50
+    """Candidates taken from each of the vector and keyword lists before fusion."""
+    rrf_k: Annotated[int, Field(gt=0)] = 60
+    """Reciprocal-rank-fusion constant: score = sum(1 / (rrf_k + rank))."""
+    hnsw_ef_search: Annotated[int, Field(gt=0)] = 100
+
+
 class IdentityConfig(BaseModel):
     """Demo identity directory (user -> groups). Not authentication."""
 
@@ -82,6 +94,7 @@ class Settings(BaseModel):
     embedding: EmbeddingConfig = Field(default_factory=EmbeddingConfig)
     chunking: ChunkingConfig = Field(default_factory=ChunkingConfig)
     freshness: FreshnessConfig = Field(default_factory=FreshnessConfig)
+    retrieval: RetrievalConfig = Field(default_factory=RetrievalConfig)
     identity: IdentityConfig = Field(default_factory=IdentityConfig)
     sources: list[SourceConfig] = Field(default_factory=list)
 
