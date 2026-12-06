@@ -228,8 +228,10 @@ source fails, the run stops and the previous data stays as it was.
 - **Default deny** everywhere: a missing or empty ACL means nobody.
 - **Every result has provenance**: source, URI, citation label, the source
   modified time, the ingested time and the stale flag.
-- **Every call is audited**, including denials and errors. If the audit write
-  fails, the call fails.
+- **Every call that reaches the core service is audited**, including denials
+  and errors. If the audit write fails, the call fails. Requests the API rejects
+  before the service (missing identity header, invalid body) and the
+  `oc search` / `oc ingest` CLI commands are not audited.
 - **Local only**: Docker ports are published on `127.0.0.1`, and the API, MCP
   server and UI reject unexpected `Host` headers (DNS-rebinding protection).
 

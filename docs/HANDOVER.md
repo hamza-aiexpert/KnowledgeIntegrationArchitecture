@@ -1,0 +1,388 @@
+# Open Context: MVP handover (Phase 1)
+
+State as of 2026-12-06, commit `5877292` plus the changes committed with this
+document. Everything below describes code that exists in this repository. Where
+something was not built or not verified, it says so.
+
+Related documents: [README.md](../README.md) (setup and usage),
+[decisions.md](decisions.md) (43 design decisions, D1–D43),
+[eval_results.md](eval_results.md) (latest eval run).
+
+---
+
+## 1. What the MVP is
+
+A self-hostable context layer. It ingests company documents and database rows,
+stores them as passages with provenance (source, URI, citation location,
+modification and ingest time) and an access-control list, and serves
+permission-filtered hybrid search to:
+
+- agents, over **MCP** (official MCP Python SDK v2);
+- programs, over an **HTTP API** (FastAPI);
+- people, through a **Gradio UI**;
+- operators, through the **`oc` CLI** (ingest, search, eval).
+
+All four go through one core class, `ContextService`
+(`src/open_context/core/service.py`). The MCP server and the UI are HTTP
+clients of the API; they contain no access logic.
+
+## 2. Status at handover
+
+| Area | Status |
+|---|---|
+| Phase 1 slices 1–9 | Built and committed locally (9 commits, one per slice) |
+| Tests | 321 collected: 319 pass, 2 skipped (Docling tests, opt-in with `OC_RUN_ML=1`) |
+| Lint / format / types | `ruff check`, `ruff format --check`, `mypy --strict`: clean |
+| Eval (real model) | 37/37 cases, hit@5 27/27, MRR 0.948, **0 permission violations** |
+| uv (non-Docker) path | Run live: API, MCP over streamable HTTP, UI, ingest, eval |
+| Docker path | `Dockerfile` and `docker-compose.yml` written; **end-to-end run not yet verified** (D42) |
+| Git remote / CI | **No git remote is configured.** `.github/workflows/ci.yml` exists but has never run |
+| Optional LLM Answer panel | **Not built** (D43). No `LLMProvider` interface exists |
+
+## 3. Architecture
+
+```
+            ┌──────────── clients (no access logic) ────────────┐
+ agent ──►  MCP server (oc mcp) ──┐                               │
+ browser ─► Gradio UI (oc ui) ────┼──► HTTP API (oc api) ─┐       │
+ script ──────────────────────────┘                       │       │
+            └─────────────────────────────────────────────┼───────┘
+ operator ─► CLI (oc ingest / search / eval) ─────────────┤
+                                                          ▼
+                                            ContextService (core)
+            identity resolution · policy · validation · audit · feedback
+                     │                 │                  │
+              HybridRetriever   PgDocumentReader   SourceStatusReader
+                     └──────────── PostgreSQL 17 + pgvector ─────────┘
+                                         ▲
+             IngestPipeline: Connector → Parser → chunker → Embedder → PgStore
+             Connectors: FolderConnector, PostgresConnector
+```
+
+Note: `oc search` and `oc ingest` use the core components directly (so they are
+not audited). `oc eval` calls `ContextService` (channel `eval`), like the API.
+
+**Interfaces** (`src/open_context/core/interfaces.py`, `typing.Protocol`):
+`Connector`, `Parser`, `Embedder`, `DocumentStore`, `Retriever`,
+`AccessPolicy`, `DocumentReader`. Implementations:
+
+| Interface | Implementation(s) |
+|---|---|
+| Connector | `FolderConnector` (`connectors/folder.py`), `PostgresConnector` (`connectors/postgres.py`) |
+| Parser | `MarkdownParser`, `PlainTextParser`, `HTMLTextParser` (`parsers/text.py`), `DoclingParser` for PDF/DOCX, OCR off (`parsers/docling_parser.py`) |
+| Embedder | `SentenceTransformerEmbedder` (`BAAI/bge-small-en-v1.5`, 384-d), `FakeEmbedder` (deterministic hashing; tests and offline dev) |
+| DocumentStore | `PgStore` (`store/pg_store.py`) |
+| Retriever | `HybridRetriever` (`retrieval/hybrid.py`) |
+| AccessPolicy | `PrincipalOverlapPolicy` (`core/policy.py`) |
+| DocumentReader | `PgDocumentReader` (`retrieval/documents.py`) |
+
+## 4. Repository map
+
+```
+src/open_context/
+  cli.py                 `oc` entry point
+  api/app.py             FastAPI app
+  api_client.py          sync (UI) and async (MCP) API clients
+  mcp_server/server.py   MCP server
+  ui/app.py, views.py    Gradio UI (served via FastAPI mount)
+  net.py                 Host-header allow-lists (API, UI, MCP)
+  eval/                  golden-set models, runner, report table
+  core/
+    models.py            domain models (Chunk, SearchHit, Citation, Freshness, ...)
+    interfaces.py        Protocols listed above
+    config.py            YAML + env settings (folder and postgres sources)
+    identity.py          demo user directory (YAML)
+    policy.py            principal validation and overlap policy
+    service.py           ContextService
+    audit.py, feedback.py
+    connectors/          folder, postgres
+    parsers/             text, docling, registry
+    embeddings/          sentence-transformers, fake
+    ingest/              chunker, pipeline
+    retrieval/           hybrid search, document reader, source status
+    store/               db pool, PgStore, SQL migrations 001, 002
+config/open_context.yaml   the one config file
+sample_data/               users.yaml, docs/ (+ _acl.yaml), postgres/seed.sql, modified_dates.yaml
+eval/golden.yaml           37 golden cases
+scripts/                   prepare_sample_data.py, seed_sample_db.py, warm_models.py
+tests/                     unit, integration, permissions, api, mcp, ui, eval
+Dockerfile, docker-compose.yml, .dockerignore, .env.example, .github/workflows/ci.yml
+```
+
+Size: about 4,400 lines of Python in `src/`, 2,900 in `tests/`.
+
+## 5. Features as implemented
+
+### Ingestion
+- **Folder source.** `.md`, `.markdown`, `.txt`, `.html`, `.htm`, `.pdf`,
+  `.docx`. The ACL comes from the nearest `_acl.yaml`; `files:` entries override
+  `default:` in the same folder. A file with no manifest gets an empty ACL
+  (nobody). A malformed manifest aborts the run.
+- **PostgreSQL source.** One document per selected row (`column: value`
+  lines), plus one schema document per table or view. Reads run in one `READ
+  ONLY`, `REPEATABLE READ` transaction with a `statement_timeout`. Only the
+  configured columns are selected; `where_equals` filters rows and `row_limit`
+  caps them. The ACL is per table, default deny. The connection string comes from
+  the environment variable named by `dsn_env`. A missing table or column aborts
+  the run.
+- **Chunking.** Character-based, never across sections (default 1200 chars,
+  150 overlap).
+- **Re-ingest.** Each run is a full snapshot: each document and its chunks are
+  replaced atomically (ACL included), and documents no longer in the source are
+  removed. A document that fails is removed rather than left at its old ACL. A
+  connector error aborts the run without removing anything. Every document is
+  re-parsed and re-embedded on every run.
+- **Freshness.** `source_modified_at` comes from the file mtime or the
+  configured `modified_column`. Otherwise it is "observed": it keeps the
+  previous value while the content hash is unchanged. `is_stale` is computed
+  at query time against the source's `stale_after_days`.
+
+### Retrieval
+- One SQL statement: pgvector cosine search (HNSW, `hnsw.iterative_scan =
+  strict_order`, `ef_search` 100) and Postgres full-text search (`english`,
+  OR of stemmed terms, `ts_rank_cd`), each taking 50 candidates, fused with
+  reciprocal-rank fusion (k = 60).
+- The ACL filter (`chunks.acl && principals`) is inside both candidate lists,
+  and is checked again on the final join.
+- Optional **hidden count**: a second statement ranks without the ACL and
+  returns only the number of top-k results the caller cannot see
+  (`retrieval.report_hidden_count`, default on).
+- Each hit: chunk text, `citation` (source id, URI, document id and title,
+  location: page, heading path, table, row key; display label) and `freshness`
+  (modified, ingested, age in days, threshold, `is_stale`).
+- `get_document`: all permitted passages of one document. Missing and
+  forbidden both return "not found".
+
+### Identity, policy, audit, feedback
+- Demo users and groups in `sample_data/users.yaml`. Groups are always
+  resolved server-side; principals are `user:<id>` and `group:<id>`.
+- Every call that reaches `ContextService` writes an `audit_log` row: user,
+  principals, action, channel, query or target, returned ids, hidden count,
+  status, duration. This includes unknown users, invalid input caught by the
+  service, not-found and errors. If the audit write fails, the call fails.
+- **Not audited:**
+  - API requests rejected before they reach the service (missing `X-OC-User`
+    header, request bodies that fail FastAPI schema validation, such as an empty
+    query or `k` out of range, and disallowed `Host` headers);
+  - MCP calls rejected by the MCP tool's own argument validation;
+  - `oc search` and `oc ingest`, which use the core components directly.
+- Feedback (+1/−1, optional comment up to 2000 chars) is accepted only for a
+  chunk the caller can see, and stores a snapshot (document, source, chunk
+  hash). Feedback is stored; **it is not used in ranking.**
+
+### HTTP API (`oc api`, default `127.0.0.1:8000`)
+
+Identity header `X-OC-User` (required except for `/health` and
+`/v1/demo-users`). Optional `X-OC-Client` channel label.
+
+| Method and path | Purpose |
+|---|---|
+| `GET /health` | Liveness |
+| `GET /v1/demo-users` | Demo identities for the selector |
+| `POST /v1/search` | `{query (1–1000 chars), k (1–50, default 8)}` → hits + `hidden_count` |
+| `GET /v1/documents/{id}` | Permitted passages of one document; 404 if missing or forbidden |
+| `POST /v1/feedback` | `{chunk_id, rating: up/down, comment?, query?}` → 201 |
+| `GET /v1/sources` | Sources with counts limited to documents the caller can read |
+| `GET /v1/audit?limit=` | The caller's own audit entries (1–200, default 50) |
+
+Errors: 401 (missing or unknown user), 404, 422, 500 with only
+`"internal error"` (no details). Unexpected `Host` header: 400.
+
+### MCP server (`oc mcp`)
+
+Transports: `stdio`, or `streamable-http` (default `127.0.0.1:8001/mcp`). DNS-rebinding
+protection is always on (explicit host and origin allow-lists).
+
+| Tool | Arguments |
+|---|---|
+| `search` | `caller`, `query` (1–1000), `k` (1–50, default 8) |
+| `get_document` | `caller`, `document_id` |
+| `submit_feedback` | `caller`, `chunk_id`, `rating` (`up`/`down`), `comment?`, `query?` |
+
+API errors become generic tool errors ("not found", "invalid request",
+"unknown demo user", "Open Context API error").
+
+### Gradio UI (`oc ui`, default `127.0.0.1:7860`)
+- Demo identity selector with a "Demo identity, not real authentication" banner.
+- **Search** tab: up to 20 results (default 5). Each card has a snippet (up to
+  600 chars, HTML-escaped), a citation label and URI, modified and ingested
+  dates, and a `fresh` or `STALE · N days old` badge. It shows only the
+  "🔒 N results hidden by access rules" count, plus 👍/👎 with an optional comment.
+- **Sources** tab (counts for the current identity) and **Audit** tab (the
+  identity's own entries). Both reload when opened.
+- Changing the identity re-runs the search, Sources and Audit as the new user.
+- Gradio analytics off unless `GRADIO_ANALYTICS_ENABLED=True`; run history off
+  (`/gradio_api/runs` → 404); Gradio's own MCP server off; `show_error=False`.
+
+### CLI (`oc`)
+
+| Command | Options |
+|---|---|
+| `oc init-db` | Create or migrate the schema |
+| `oc ingest` | `--source ID` |
+| `oc search --as USER QUERY` | `-k` |
+| `oc eval` | `--golden`, `-k`, `--json FILE`, `--min-hit-rate X`; exit 1 on any violation or error |
+| `oc api` | `--host`, `--port` |
+| `oc mcp` | `--transport stdio\|streamable-http`, `--api-url`, `--host`, `--port` |
+| `oc ui` | `--api-url`, `--host`, `--port` |
+
+Global: `--config FILE`, `-v`.
+
+### Eval harness
+`eval/golden.yaml`: 37 cases (21 retrieval including 6 paraphrased, 6
+staleness, 10 permission) and 12 canary strings with the users allowed to see
+them. Metrics: hit@k, answer@k (expected text in a returned passage), MRR, and
+staleness-flag accuracy. Permission violations are counted on every case: a
+forbidden document, a canary reaching a user not allowed to see it, or a hit
+whose stored ACL does not overlap the user's principals.
+
+## 6. Configuration and environment
+
+`config/open_context.yaml` sections: `embedding`, `chunking`, `freshness`,
+`retrieval`, `identity`, `sources` (kinds `folder` and `postgres`). Relative
+paths resolve against the YAML file's folder.
+
+| Variable | Used by | Purpose |
+|---|---|---|
+| `OC_CONFIG` | all | Config file path (default `config/open_context.yaml`) |
+| `OC_DATABASE_URL` | core, `seed_sample_db.py` | Store connection; admin URL for seeding |
+| `OC_EMBEDDING_PROVIDER` | core | `sentence-transformers` or `fake` |
+| `OC_SAMPLE_PG_URL` | ingest | `ops-db` connection (named by `dsn_env`) |
+| `OC_SAMPLE_READER_PASSWORD` | `seed_sample_db.py` | Password of the `oc_reader` role (default `oc-reader-dev`) |
+| `OC_ALLOWED_HOSTS` | API, UI, MCP | Extra allowed `Host` names, comma-separated, no wildcards |
+| `OC_API_URL` | `oc mcp`, `oc ui` | API base URL (default `http://127.0.0.1:8000`) |
+| `OC_TEST_DATABASE_URL` | tests | Server where tests create throwaway databases |
+| `OC_RUN_ML` | tests | `1` runs the Docling tests |
+| `GRADIO_ANALYTICS_ENABLED` | UI | `True` opts in to Gradio analytics |
+
+`.env.example` holds local demo values for these; no real secrets are committed.
+
+## 7. Data store
+
+PostgreSQL 17 with pgvector (`pgvector/pgvector:pg17`). Migrations live in
+`core/store/migrations/`:
+
+- `sources`: id, kind, description, stale_after_days, last_ingested_at.
+- `documents`: id, source, uri, title, media type, content hash, modified and
+  ingested times, `acl text[]`, metadata.
+- `chunks`: text, context, location (jsonb), times, `acl text[]`,
+  `embedding vector(384)`, generated `tsv`. Indexes: HNSW (cosine), GIN on
+  `tsv`, GIN on `acl`.
+- `audit_log` and `feedback`.
+
+The model id and dimension are pinned in the store. Pointing it at a different
+model raises `SchemaMismatchError`.
+
+## 8. Running it
+
+The full steps are in the README. In short:
+
+- **uv (verified):** `uv sync --extra ml`, then copy `.env.example` to `.env`,
+  then `prepare_sample_data.py`, then `seed_sample_db.py`, then `oc ingest`.
+  Then `oc api`, `oc mcp --transport streamable-http` and `oc ui`.
+- **Docker (not yet verified end to end):** `docker compose up -d --build`,
+  then `docker compose run --rm ingest`, and `docker compose run --rm eval`.
+  - The compose services are `db`, `setup` (seeds the sample DB and runs
+    `init-db`), `api`, `mcp` and `ui`, plus `ingest` and `eval` under the `tools`
+    profile.
+  - Ports are published on `127.0.0.1` only.
+  - The image uses CPU-only PyTorch on Linux, bakes the models in at build
+    time, and runs as a non-root user with `HF_HUB_OFFLINE=1`.
+  - The first build takes a long time on this machine; dependencies and models
+    download slowly.
+
+Sample data:
+- **Users:** 4 demo users (`alice`, `bob`, `carol`, `dave`).
+- **`company-docs`:** 18 files, including 2 PDFs and 2 DOCX files generated by
+  the script.
+- **`ops-db`:** tables `catalog.products`, `sales.customers` and `sales.leads`
+  (configured with no ACL, so nobody sees it), plus the view
+  `sales.contract_summary`. Together they give 17 documents.
+- **Excluded column:** `sales.customers.internal_risk_notes` is deliberately
+  not configured, so it is never read.
+
+## 9. Security model as implemented
+
+- **Permissions:** ACL filtering inside the ranking SQL, default deny,
+  server-side group resolution, and "not found" equal to "forbidden".
+- **Provenance:** every hit carries a citation and freshness.
+- **Secrets:** they come from the environment only. Postgres connection errors
+  are reported without the driver's message. API 500s carry no details.
+- **Local only:** compose binds `127.0.0.1`, and the API, UI and MCP check the
+  Host header (DNS-rebinding protection).
+- **Tests that prove it:**
+  - Leak suites (folder and Postgres) with hand-written visibility matrices and
+    canary strings.
+  - ACL-change re-ingest tests.
+  - A recorded-traffic test proving the UI process never *receives* hidden
+    content from the API.
+  - Eval violation checks.
+- **Mutation checks:** I ran them by hand during development, removing ACL
+  filters or widening ACLs, and the suites failed (see D17 and the slice 7
+  commit message). They are not automated. The one automated mutation is
+  `tests/eval/test_eval.py::test_eval_catches_an_acl_bug`.
+
+**Known exposures, by design in Phase 1:**
+1. The identity is a demo identity: anyone who can reach the services can act
+   as any user. Mitigation: local-only binding.
+2. The hidden count reveals that matching restricted content exists (it can be
+   turned off).
+3. Source names and kinds are visible to every user.
+
+## 10. Phase 1 acceptance criteria
+
+| # | Criterion | Status | Evidence |
+|---|---|---|---|
+| 1 | `docker compose up` + one ingest command makes the sample data queryable via UI and MCP | **Not yet verified** | The equivalent uv path was verified live (UI search and identity switch, MCP `search` per user). The Docker end-to-end run is pending (D42). |
+| 2 | Zero leaks in the permission suite, including after an ACL change and re-ingest; the UI never receives hidden content | Met | `tests/permissions/` (folder and Postgres matrices, canaries, ACL-change and table-removal re-ingest), `tests/ui/test_ui.py::test_ui_never_receives_hidden_content`, eval: 0 violations |
+| 3 | Every result has source, freshness and citation in the API, MCP and UI | Met | `SearchHit` requires `citation` and `freshness`; `test_every_hit_has_source_freshness_and_citation` (API), `test_search_returns_citations_and_freshness` (MCP), `test_stale_badge_and_citation_rendered` (UI) |
+| 4 | Switching the demo identity in the UI changes results for the same query | Met | `tests/ui/test_ui.py::test_switching_identity_changes_results`; checked live (Alice: 2 hidden; Bob: *Salary Bands 2026* first) |
+| 5 | Eval runs with one command and prints a table | Met | `oc eval`; `tests/eval/test_eval.py::test_oc_eval_prints_a_table_and_sets_the_exit_code`; `docs/eval_results.md` |
+| 6 | Tests, lint and type-check pass | Met locally | 319 passed, 2 skipped; ruff and mypy clean. CI has never run (no remote). |
+
+## 11. Known limitations and gaps
+
+- **Not built:** LLM answer generation or panel, `LLMProvider`, real
+  authentication, row-level ACLs for Postgres, incremental ingestion, any use of
+  feedback in ranking, and an admin UI.
+- **No relevance cutoff.** Search always returns up to k permitted passages,
+  so when the real answer is hidden or missing, weak matches fill the list.
+  Example: for Alice, "salary band for a Staff Engineer" returns the onboarding
+  checklist first.
+- **Ranking:** MRR 0.948 on the golden set. Two cases place the right
+  document 3rd and 4th (`atlas-rollback`, `robot-upload-interval`). With 35
+  sample documents, hit@5 is saturated and says little.
+- **Full re-ingest:** every run re-parses and re-embeds everything, so cost
+  grows with corpus size.
+- **Full-text search** uses the `english` configuration only. OCR is disabled,
+  so scanned PDFs yield no text.
+- **Demo-only data:** the identity directory is a YAML file and there is no
+  user management. The audit API returns at most the last 200 entries per call.
+- **Testing:** only on the sample data, on one machine (Windows 10, Docker
+  Desktop); not scale-tested.
+- **Docker** is not verified end to end yet, and the CI workflow has never run.
+
+## 12. Operating notes
+
+- **Changing access:** edit `_acl.yaml` or the table `acl` in the config, then
+  run `oc ingest`. A new ACL takes effect only after re-ingest.
+- **Adding a source:** add it under `sources:` in the config. For Postgres,
+  create a SELECT-only role and put its URL in the environment variable named by
+  `dsn_env`.
+- **Changing the embedding model:** this needs a fresh store; the old one
+  raises `SchemaMismatchError`.
+- **Resetting Docker data:** `docker compose down -v` deletes the database
+  volume.
+- **Sample staleness** is relative to "now". Re-running
+  `prepare_sample_data.py` (or `--times-only`) and `seed_sample_db.py` resets
+  the dates.
+
+## 13. Suggested next steps
+
+These are suggestions only; none of them is implemented.
+
+1. Verify the Docker path end to end, push to a remote, and get CI green.
+2. Replace the demo identity with real authentication (OIDC for API and UI, MCP authorization).
+3. Add a relevance threshold or "no good match" state, and extend the golden set with harder, larger data.
+4. Add incremental ingestion, skipping unchanged documents by content hash.
+5. Add the LLM answer panel behind an `LLMProvider` interface, fed only the caller's filtered hits.

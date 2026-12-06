@@ -189,3 +189,7 @@ Format: **Decision**, then alternatives considered and the reason.
 ## D42. Docker verification deferred until the software is final
 - **Decision:** the uv quickstart was run live: API, MCP over streamable HTTP and the UI, including the Host-header checks (foreign Host: 400 on the API and UI, 421 on MCP; foreign Origin: 403 on MCP; localhost: 200), an MCP `search` call per user, and the UI identity switch. The image build was started but stopped at the user's request because it takes long on this machine (dependency download). `docker compose up` plus `run ingest` is verified once the software is final, before the Phase 1 sign-off.
 - **Status:** `Dockerfile` and `docker-compose.yml` validate (`docker compose config`) but are **not yet verified end to end**.
+
+## D43. Optional LLM Answer panel not built in Phase 1
+- **Decision:** skipped at the user's request. Phase 1 returns passages with citations and freshness; no answer generation, and no `LLMProvider` interface yet.
+- **Consequence:** the UI and every client work with no LLM, as the spec requires. When answer generation is added, it must take only the caller's already-filtered hits as input, so it cannot widen access.
