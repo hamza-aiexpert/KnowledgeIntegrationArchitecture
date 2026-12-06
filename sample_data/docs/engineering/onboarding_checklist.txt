@@ -1,0 +1,9 @@
+Engineering Onboarding Checklist
+
+Day 1: get your laptop from IT and enable disk encryption.
+Day 1: request access to the GitLab group "halcyon-eng".
+Week 1: complete the Atlas architecture walkthrough with your buddy.
+Week 1: shadow one production deploy.
+Week 2: ship your first change to staging.
+
+Contractors use the separate GitLab group "halcyon-ext" instead.

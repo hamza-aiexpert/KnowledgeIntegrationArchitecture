@@ -1,0 +1,164 @@
+"""Core domain models shared by every layer (ingest, store, retrieval, API, MCP, UI).
+
+Trust metadata (source, freshness, ACL) is part of the models themselves, not an
+optional add-on: a chunk cannot be constructed without it.
+"""
+
+from __future__ import annotations
+
+import re
+from datetime import datetime
+from typing import Annotated, Any
+
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field
+
+_PRINCIPAL_RE = re.compile(r"^(user|group):[a-z0-9][a-z0-9._-]*$")
+
+
+def _check_principal(value: str) -> str:
+    if not _PRINCIPAL_RE.fullmatch(value):
+        raise ValueError(
+            f"invalid principal {value!r}: expected 'user:<id>' or 'group:<id>' "
+            "(lowercase letters, digits, '.', '_', '-')"
+        )
+    return value
+
+
+Principal = Annotated[str, AfterValidator(_check_principal)]
+"""An ACL principal, e.g. ``user:alice`` or ``group:engineering``."""
+
+
+def _check_utc(value: datetime) -> datetime:
+    if value.tzinfo is None or value.utcoffset() is None:
+        raise ValueError("timestamps must be timezone-aware")
+    return value
+
+
+AwareDatetime = Annotated[datetime, AfterValidator(_check_utc)]
+
+
+class Location(BaseModel):
+    """Where inside a document a piece of text came from (used for citations)."""
+
+    model_config = ConfigDict(frozen=True)
+
+    page: int | None = None
+    heading_path: tuple[str, ...] = ()
+    table: str | None = None
+    row_key: str | None = None
+
+    def describe(self) -> str:
+        """Human-readable location, e.g. ``p. 3 > Leave policy``."""
+        parts: list[str] = []
+        if self.table:
+            parts.append(f"table {self.table}")
+        if self.row_key:
+            parts.append(f"row {self.row_key}")
+        if self.page is not None:
+            parts.append(f"p. {self.page}")
+        if self.heading_path:
+            parts.append(" > ".join(self.heading_path))
+        return ", ".join(parts) if parts else "whole document"
+
+
+class Section(BaseModel):
+    """A structurally coherent span of text produced by a parser or connector."""
+
+    text: str
+    location: Location = Field(default_factory=Location)
+
+
+class RawDocument(BaseModel):
+    """What a connector yields: one source item plus its trust metadata.
+
+    Either ``data`` (bytes to be parsed according to ``media_type``) or
+    ``sections`` (already-structured text, e.g. rendered database rows) is set.
+    """
+
+    uri: str
+    title: str
+    media_type: str
+    modified_at: AwareDatetime
+    acl: tuple[Principal, ...]
+    data: bytes | None = None
+    sections: list[Section] | None = None
+    metadata: dict[str, Any] = Field(default_factory=dict)
+
+
+class ParsedDocument(BaseModel):
+    """Parser output: a title and ordered sections."""
+
+    title: str
+    sections: list[Section]
+
+
+class Document(BaseModel):
+    """A stored document (one per source item)."""
+
+    id: str
+    source_id: str
+    uri: str
+    title: str
+    media_type: str
+    content_hash: str
+    source_modified_at: AwareDatetime
+    ingested_at: AwareDatetime
+    acl: tuple[Principal, ...]
+    metadata: dict[str, Any] = Field(default_factory=dict)
+
+
+class Chunk(BaseModel):
+    """A stored, embeddable unit of text with full provenance and ACL."""
+
+    id: str
+    document_id: str
+    source_id: str
+    source_uri: str
+    ordinal: int
+    text: str
+    context: str = ""
+    """Document title and heading path; indexed with the text, not shown as the snippet."""
+    content_hash: str
+    location: Location
+    ingested_at: AwareDatetime
+    source_modified_at: AwareDatetime
+    acl: tuple[Principal, ...]
+    embedding: list[float] | None = None
+
+
+class SourceInfo(BaseModel):
+    """A configured source as recorded in the store."""
+
+    id: str
+    kind: str
+    description: str = ""
+    stale_after_days: int
+    last_ingested_at: AwareDatetime | None = None
+
+
+class Identity(BaseModel):
+    """A resolved caller. Groups are always resolved server-side, never client-supplied."""
+
+    model_config = ConfigDict(frozen=True)
+
+    user_id: str
+    display_name: str
+    groups: tuple[str, ...] = ()
+
+    @property
+    def principals(self) -> tuple[str, ...]:
+        """All ACL principals this caller holds."""
+        return (f"user:{self.user_id}", *(f"group:{g}" for g in self.groups))
+
+
+class IngestReport(BaseModel):
+    """Summary of one ingest run for one source."""
+
+    source_id: str
+    documents_seen: int = 0
+    documents_written: int = 0
+    documents_removed: int = 0
+    chunks_written: int = 0
+    errors: list[str] = Field(default_factory=list)
+    started_at: AwareDatetime
+    finished_at: AwareDatetime | None = None

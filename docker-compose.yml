@@ -1,0 +1,24 @@
+name: open-context
+
+# Open Context local stack.
+# Slice 1 only defines the database. The API, MCP server and UI services are
+# added in later slices.
+services:
+  db:
+    image: pgvector/pgvector:pg17
+    environment:
+      POSTGRES_USER: ${OC_DB_USER:-opencontext}
+      POSTGRES_PASSWORD: ${OC_DB_PASSWORD:-opencontext-dev}
+      POSTGRES_DB: ${OC_DB_NAME:-opencontext}
+    ports:
+      - "${OC_DB_PORT:-5433}:5432"
+    volumes:
+      - oc_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+volumes:
+  oc_pgdata:

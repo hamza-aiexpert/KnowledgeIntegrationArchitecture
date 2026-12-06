@@ -1,0 +1,15 @@
+# Demo identity directory. NOT real authentication.
+# Callers name a user id; groups are resolved server-side from this file.
+users:
+  alice:
+    display_name: Alice Chen (Software Engineer)
+    groups: [engineering, all-staff]
+  bob:
+    display_name: Bob Okafor (HR Manager)
+    groups: [hr, all-staff]
+  carol:
+    display_name: Carol Diaz (CFO)
+    groups: [finance, executives, all-staff]
+  dave:
+    display_name: Dave Kim (External Contractor)
+    groups: [contractors]

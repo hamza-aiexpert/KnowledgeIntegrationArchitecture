@@ -1,0 +1,4 @@
+default: [group:engineering]
+files:
+  incident_postmortem_2026_09.md: [group:engineering, group:executives]
+  onboarding_checklist.txt: [group:engineering, group:contractors]

@@ -1,0 +1,9 @@
+# Source-modified times applied to sample files by scripts/prepare_sample_data.py,
+# expressed as "days ago" so staleness behaviour stays reproducible whenever the
+# demo is run. Files not listed get `default_days_ago`.
+default_days_ago: 20
+files:
+  policies/travel_policy.pdf: 1300                  # stale (source threshold: 365 days)
+  policies/expense_policy.md: 900                   # stale
+  engineering/onboarding_checklist.txt: 700         # stale
+  engineering/incident_postmortem_2026_09.md: 80

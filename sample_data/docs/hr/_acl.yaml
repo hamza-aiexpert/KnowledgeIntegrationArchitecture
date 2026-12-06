@@ -1,0 +1,3 @@
+default: [group:hr]
+files:
+  salary_bands_2026.md: [group:hr, group:executives]

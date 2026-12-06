@@ -1,0 +1,15 @@
+__pycache__/
+*.py[cod]
+.venv/
+.mypy_cache/
+.pytest_cache/
+.ruff_cache/
+dist/
+build/
+*.egg-info/
+.env
+.coverage
+htmlcov/
+# Generated sample binaries (recreate with scripts/prepare_sample_data.py)
+sample_data/docs/**/*.pdf
+sample_data/docs/**/*.docx
