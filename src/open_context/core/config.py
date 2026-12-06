@@ -12,11 +12,14 @@ committed to the repo. ``Settings.redacted()`` is safe to log.
 from __future__ import annotations
 
 import os
+import re
 from pathlib import Path
 from typing import Annotated, Any, Literal
 
 import yaml
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Discriminator, Field, Tag, model_validator
+
+from open_context.core.models import Principal
 
 DEFAULT_CONFIG_PATH = Path("config/open_context.yaml")
 
@@ -87,7 +90,105 @@ class FolderSourceConfig(BaseModel):
     stale_after_days: int | None = None
 
 
-SourceConfig = FolderSourceConfig
+_PG_IDENT = r"[A-Za-z_][A-Za-z0-9_]{0,62}"
+_PG_TABLE_RE = re.compile(rf"^{_PG_IDENT}\.{_PG_IDENT}$")
+_PG_COLUMN_RE = re.compile(rf"^{_PG_IDENT}$")
+_TEMPLATE_FIELD_RE = re.compile(r"\{([^{}]*)\}")
+PgScalar = str | int | float | bool
+
+
+class PgTableConfig(BaseModel):
+    """One table of a Postgres source: which rows and columns become documents.
+
+    ACL is per table and defaults to deny (empty = visible to nobody). The
+    column list is an allow-list: columns not listed are never read.
+    """
+
+    name: str
+    """``schema.table``."""
+    key: Annotated[list[str], Field(min_length=1)]
+    """Primary-key column(s): stable document URIs and citations."""
+    columns: Annotated[list[str], Field(min_length=1)]
+    """Columns rendered as text (key columns are always included)."""
+    title: str | None = None
+    """Title template using ``{column}`` placeholders, e.g. ``Customer: {name}``."""
+    modified_column: str | None = None
+    """Timestamp column used as the row's ``source_modified_at``."""
+    where_equals: dict[str, PgScalar] = Field(default_factory=dict)
+    """Row selection: only rows where every listed column equals the value."""
+    row_limit: Annotated[int, Field(gt=0, le=1_000_000)] = 10_000
+    describe: bool = True
+    """Also ingest a document describing the table and its selected columns."""
+    acl: tuple[Principal, ...] = ()
+
+    @model_validator(mode="after")
+    def _check_names(self) -> PgTableConfig:
+        if not _PG_TABLE_RE.fullmatch(self.name):
+            raise ValueError(f"table name must be 'schema.table', got {self.name!r}")
+        referenced = [*self.key, *self.columns, *self.where_equals]
+        if self.modified_column:
+            referenced.append(self.modified_column)
+        for col in referenced:
+            if not _PG_COLUMN_RE.fullmatch(col):
+                raise ValueError(f"{self.name}: invalid column name {col!r}")
+        if self.title:
+            for field in _TEMPLATE_FIELD_RE.findall(self.title):
+                if field not in self.selected_columns:
+                    raise ValueError(
+                        f"{self.name}: title placeholder {{{field}}} is not a selected column"
+                    )
+        return self
+
+    @property
+    def schema_name(self) -> str:
+        """Schema part of ``name``."""
+        return self.name.split(".", 1)[0]
+
+    @property
+    def table_name(self) -> str:
+        """Table part of ``name``."""
+        return self.name.split(".", 1)[1]
+
+    @property
+    def selected_columns(self) -> list[str]:
+        """Key columns, then the other selected columns, without duplicates."""
+        return list(dict.fromkeys([*self.key, *self.columns]))
+
+
+class PostgresSourceConfig(BaseModel):
+    """A PostgreSQL database read in a read-only transaction.
+
+    The connection string is never in the YAML: ``dsn_env`` names the
+    environment variable holding it.
+    """
+
+    kind: Literal["postgres"] = "postgres"
+    id: str
+    description: str = ""
+    dsn_env: Annotated[str, Field(pattern=r"^[A-Z][A-Z0-9_]*$")]
+    stale_after_days: int | None = None
+    statement_timeout_ms: Annotated[int, Field(gt=0)] = 30_000
+    tables: Annotated[list[PgTableConfig], Field(min_length=1)]
+
+    @model_validator(mode="after")
+    def _unique_tables(self) -> PostgresSourceConfig:
+        names = [t.name for t in self.tables]
+        if len(names) != len(set(names)):
+            raise ValueError(f"{self.id}: duplicate tables {names}")
+        return self
+
+
+def _source_kind(value: Any) -> str:
+    """Discriminator; ``kind`` defaults to ``folder`` for backwards compatibility."""
+    if isinstance(value, dict):
+        return str(value.get("kind", "folder"))
+    return str(getattr(value, "kind", "folder"))
+
+
+SourceConfig = Annotated[
+    Annotated[FolderSourceConfig, Tag("folder")] | Annotated[PostgresSourceConfig, Tag("postgres")],
+    Discriminator(_source_kind),
+]
 
 
 class Settings(BaseModel):
@@ -148,7 +249,8 @@ def load_settings(path: Path | None = None) -> Settings:
 
     settings.identity.directory = _resolve(base, settings.identity.directory)
     for s in settings.sources:
-        s.path = _resolve(base, s.path)
+        if isinstance(s, FolderSourceConfig):
+            s.path = _resolve(base, s.path)
 
     if url := os.environ.get("OC_DATABASE_URL"):
         settings.database.url = url

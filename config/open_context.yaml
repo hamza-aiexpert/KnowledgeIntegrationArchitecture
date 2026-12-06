@@ -23,3 +23,33 @@ sources:
     description: Halcyon Robotics shared drive (sample data)
     path: ../sample_data/docs
     stale_after_days: 365
+
+  - id: ops-db
+    kind: postgres
+    description: Halcyon operations database (sample data, read-only)
+    dsn_env: OC_SAMPLE_PG_URL        # connection string comes from the environment
+    stale_after_days: 365
+    tables:
+      - name: catalog.products
+        key: [sku]
+        columns: [name, category, description, list_price_eur, status, updated_at]
+        title: "Product: {name} ({sku})"
+        modified_column: updated_at
+        acl: [group:all-staff, group:contractors]
+      - name: sales.customers
+        key: [id]
+        # internal_risk_notes is deliberately not listed: it is never read.
+        columns: [name, industry, region, tier, account_manager, notes, updated_at]
+        title: "Customer: {name}"
+        modified_column: updated_at
+        acl: [group:all-staff]
+      - name: sales.contract_summary        # a view: contracts joined with customer names
+        key: [contract_id]
+        columns: [customer_name, annual_value_eur, start_date, end_date, renewal_terms, updated_at]
+        title: "Contract {contract_id} ({customer_name})"
+        modified_column: updated_at
+        acl: [group:finance, group:executives]
+      - name: sales.leads
+        key: [id]
+        columns: [company, notes]
+        # No acl: default deny, visible to nobody (like files without _acl.yaml).

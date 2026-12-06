@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import re
 from datetime import datetime
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field
 
@@ -83,6 +83,11 @@ class RawDocument(BaseModel):
     data: bytes | None = None
     sections: list[Section] | None = None
     metadata: dict[str, Any] = Field(default_factory=dict)
+    modified_at_basis: Literal["source", "observed"] = "source"
+    """``source``: ``modified_at`` comes from the source (file mtime, a timestamp
+    column). ``observed``: the source has no modification time, so ``modified_at``
+    is the snapshot time; the pipeline keeps the previous value while the content
+    hash is unchanged, i.e. it means "content last seen to change"."""
 
 
 class ParsedDocument(BaseModel):

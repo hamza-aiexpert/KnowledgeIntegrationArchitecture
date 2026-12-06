@@ -53,9 +53,17 @@ class IngestPipeline:
         self._chunking = chunking
 
     def build_document(
-        self, source_id: str, raw: RawDocument, now: datetime
+        self,
+        source_id: str,
+        raw: RawDocument,
+        now: datetime,
+        previous: Document | None = None,
     ) -> tuple[Document, list[Chunk]]:
-        """Parse, chunk and embed one raw document (no I/O against the store)."""
+        """Parse, chunk and embed one raw document (no I/O against the store).
+
+        ``previous`` is the stored version of the same document, if any. It only
+        matters for ``observed`` modification times (see ``RawDocument``).
+        """
         if raw.sections is not None:
             title, sections = raw.title, raw.sections
         elif raw.data is not None:
@@ -66,17 +74,25 @@ class IngestPipeline:
         else:
             raise ValueError(f"{raw.uri}: neither data nor sections")
 
+        content_hash = _content_hash(raw)
+        modified_at = raw.modified_at
+        if (
+            raw.modified_at_basis == "observed"
+            and previous is not None
+            and previous.content_hash == content_hash
+        ):
+            modified_at = previous.source_modified_at
         doc = Document(
             id=document_id(source_id, raw.uri),
             source_id=source_id,
             uri=raw.uri,
             title=title,
             media_type=raw.media_type,
-            content_hash=_content_hash(raw),
-            source_modified_at=raw.modified_at,
+            content_hash=content_hash,
+            source_modified_at=modified_at,
             ingested_at=now,
             acl=raw.acl,
-            metadata=raw.metadata,
+            metadata={**raw.metadata, "modified_at_basis": raw.modified_at_basis},
         )
         drafts = chunk_sections(sections, self._chunking.max_chars, self._chunking.overlap_chars)
         contexts = [" > ".join((title, *d.location.heading_path)) for d in drafts]
@@ -98,7 +114,7 @@ class IngestPipeline:
                     content_hash=text_hash,
                     location=d.location,
                     ingested_at=now,
-                    source_modified_at=raw.modified_at,
+                    source_modified_at=modified_at,
                     acl=raw.acl,
                     embedding=vec,
                 )
@@ -110,12 +126,13 @@ class IngestPipeline:
         started = datetime.now(UTC)
         report = IngestReport(source_id=source.id, started_at=started)
         self._store.upsert_source(source)
+        previous = {d.uri: d for d in self._store.list_documents(source.id)}
         seen: list[str] = []
         failed = False
         for raw in connector.iter_documents():
             report.documents_seen += 1
             try:
-                doc, chunks = self.build_document(source.id, raw, started)
+                doc, chunks = self.build_document(source.id, raw, started, previous.get(raw.uri))
                 self._store.replace_document(doc, chunks)
             except Exception as e:  # keep going; one bad file must not stop the run
                 failed = True

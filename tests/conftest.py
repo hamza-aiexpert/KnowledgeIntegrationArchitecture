@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import os
 import shutil
+import sys
 import time
 import uuid
 from collections.abc import Iterator
@@ -20,6 +21,7 @@ import psycopg
 import pytest
 import yaml
 from psycopg import sql
+from psycopg.conninfo import make_conninfo
 
 from open_context.core.config import Settings
 from open_context.core.connectors import build_connector, source_info
@@ -32,7 +34,9 @@ from open_context.core.store.pg_store import PgStore
 
 REPO = Path(__file__).resolve().parent.parent
 SAMPLE_DOCS = REPO / "sample_data" / "docs"
-
+SAMPLE_CONFIG = REPO / "config" / "open_context.yaml"
+sys.path.insert(0, str(REPO / "scripts"))
+import seed_sample_db  # noqa: E402  (scripts/ is not a package)
 
 _POOLS: dict[str, Database] = {}
 
@@ -83,6 +87,60 @@ def module_db_url() -> Iterator[str]:
     """URL of a fresh database shared by one test module (read-only suites)."""
     with fresh_database() as url:
         yield url
+
+
+class SamplePg:
+    """A seeded sample operations DB: admin URL and a SELECT-only reader DSN."""
+
+    def __init__(self, admin_url: str, reader_dsn: str, role: str) -> None:
+        self.admin_url = admin_url
+        self.reader_dsn = reader_dsn
+        self.role = role
+
+    def reseed(self) -> None:
+        """Restore the seed data (and the reader's grants)."""
+        dbname = self.admin_url.rsplit("/", 1)[1].split("?")[0]
+        seed_sample_db.apply_seed(self.admin_url)
+        seed_sample_db.grant_reader(self.admin_url, dbname, self.role, "test-reader-pw")
+
+
+@contextmanager
+def sample_pg_database() -> Iterator[SamplePg]:
+    """Fresh DB with sample_data/postgres/seed.sql and a throwaway read-only role."""
+    role = f"oc_test_reader_{uuid.uuid4().hex[:10]}"
+    with fresh_database() as url:
+        dbname = url.rsplit("/", 1)[1].split("?")[0]
+        seed_sample_db.apply_seed(url)
+        seed_sample_db.grant_reader(url, dbname, role, "test-reader-pw")
+        reader = make_conninfo(url, user=role, password="test-reader-pw")
+        try:
+            yield SamplePg(url, reader, role)
+        finally:
+            with psycopg.connect(url, autocommit=True) as conn:
+                conn.execute(sql.SQL("DROP OWNED BY {}").format(sql.Identifier(role)))
+    with psycopg.connect(os.environ["OC_TEST_DATABASE_URL"], autocommit=True) as conn:
+        conn.execute(sql.SQL("DROP ROLE IF EXISTS {}").format(sql.Identifier(role)))
+
+
+@pytest.fixture
+def sample_pg() -> Iterator[SamplePg]:
+    """A seeded sample operations DB for one test."""
+    with sample_pg_database() as pg:
+        yield pg
+
+
+@pytest.fixture(scope="module")
+def module_sample_pg() -> Iterator[SamplePg]:
+    """A seeded sample operations DB shared by one test module (read-only suites)."""
+    with sample_pg_database() as pg:
+        yield pg
+
+
+def sample_pg_source(dsn_env: str = "OC_TEST_SAMPLE_PG_URL") -> dict[str, object]:
+    """The ``ops-db`` source exactly as configured in config/open_context.yaml."""
+    cfg = yaml.safe_load(SAMPLE_CONFIG.read_text("utf-8"))
+    (src,) = [s for s in cfg["sources"] if s["id"] == "ops-db"]
+    return {**src, "dsn_env": dsn_env}
 
 
 def apply_sample_mtimes(docs: Path) -> None:

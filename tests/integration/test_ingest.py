@@ -92,10 +92,10 @@ def test_failed_reingest_fails_closed(
     pipe.run(FolderConnector(SRC.id, text_docs), SRC)
     original = pipe.build_document
 
-    def flaky(source_id, raw, now):  # type: ignore[no-untyped-def]
+    def flaky(source_id, raw, now, previous=None):  # type: ignore[no-untyped-def]
         if raw.uri.endswith("budget_2027_draft.md"):
             raise RuntimeError("parser crashed")
-        return original(source_id, raw, now)
+        return original(source_id, raw, now, previous)
 
     monkeypatch.setattr(pipe, "build_document", flaky)
     report = pipe.run(FolderConnector(SRC.id, text_docs), SRC)

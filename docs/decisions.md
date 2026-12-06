@@ -118,13 +118,42 @@ Format: **Decision**, then alternatives considered and the reason.
 - **Reason:** both clients stay thin, and response schemas are defined once.
 
 ## D25. Gradio UI is a thin client of the HTTP API
-The UI (`ui/app.py` wiring, `ui/views.py` formatting) calls the API through `OpenContextClient` with `X-OC-Client: ui`. It has no access, retrieval or staleness logic: hits, `hidden_count`, freshness and `is_stale` all come from the API. The UI server never connects to Postgres.
+- **Decision:** the UI (`ui/app.py` wiring, `ui/views.py` formatting) calls the API through `OpenContextClient` with `X-OC-Client: ui`. Hits, `hidden_count`, freshness and `is_stale` all come from the API; the UI server never connects to Postgres.
+- **Reason:** one access path for every client, so the UI cannot drift from the API's rules.
 
-## D26. "UI never receives hidden content" is proven on recorded traffic
-`tests/ui/test_ui.py` records every API response the UI process receives (an httpx event hook) and asserts no canary or forbidden chunk id appears, for each demo user, across search, feedback, sources and audit. Mutation check: removing the search ACL makes this test fail at the API-response stage.
+## D26. "The UI never receives hidden content" is proven on recorded traffic
+- **Decision:** `tests/ui/test_ui.py` records every API response the UI process receives (an httpx event hook) and asserts no canary or forbidden chunk id appears, for each demo user, across search, feedback, sources and audit.
+- **Reason:** the requirement is about what reaches the client, not what it displays. Mutation check: removing the search ACL makes this test fail at the API-response stage.
 
-## D27. Document text is HTML-escaped; identity switch re-runs everything
-Every document-derived string goes through `html.escape` before it is rendered. Changing the identity re-runs the current search, Sources and Audit as the new user, and tab selection reloads its table, so nothing from the previous identity stays on screen.
+## D27. Document text is HTML-escaped; an identity switch re-runs everything
+- **Decision:** every document-derived string goes through `html.escape`. Changing the identity re-runs the current search, Sources and Audit as the new user; selecting a tab reloads its table.
+- **Reason:** documents are untrusted input, and nothing from the previous identity may stay on screen.
 
 ## D28. Gradio telemetry and run history off by default
-`analytics_enabled` is off unless `GRADIO_ANALYTICS_ENABLED=True`. `launch(run_history=False)` is set because Gradio 6 otherwise keeps every call's outputs in browser storage, where they would survive an identity switch. The footer drops the "Use via API" and "runs" links; `/gradio_api/runs` returns 404. `show_error=False` keeps server exceptions out of the browser.
+- **Decision:** `analytics_enabled` is off unless `GRADIO_ANALYTICS_ENABLED=True`. `launch(run_history=False)`, the footer drops the "Use via API" and "runs" links (`/gradio_api/runs` returns 404), and `show_error=False`.
+- **Reason:** Gradio 6 otherwise keeps every call's outputs in browser storage, where they would survive an identity switch, and server exceptions would reach the browser.
+
+## D29. Postgres source: one document per row plus one schema document per table
+- **Decision:** each selected row becomes a document of `column: value` lines, cited as `table <schema.table>, row <key>=<value>`, with URI `postgres://<source>/<schema.table>/<key>`. Each table also yields a schema document (table comment, key, selected columns with types and comments). Tables and views are both supported.
+- **Alternatives:** one document per table (rejected: no per-row freshness, citations or `get_document`); automatic foreign-key joins (rejected for Phase 1: hidden complexity). Operators use a view instead, as the sample does with `sales.contract_summary`, which put the right contract first for "When does the Polder Foods contract end?".
+- **Reason:** rows are the unit people ask about, and each needs its own provenance.
+
+## D30. Postgres reads are read-only in three layers, and columns are an allow-list
+- **Decision:** (1) one `READ ONLY`, `REPEATABLE READ` transaction per snapshot with a `statement_timeout`; (2) the sample uses a SELECT-only role with `default_transaction_read_only`; (3) only configured columns are selected. Identifiers are validated in config and quoted with `psycopg.sql`; filter values are parameters. Title templates allow only `{column}` placeholders of selected columns.
+- **Reason:** the connector must not change the source. A column not in the config (e.g. `internal_risk_notes`) is never read: a test revokes the reader's privilege on that column and ingest still works.
+
+## D31. Postgres ACLs are per table, default deny; the schema document shares the table ACL
+- **Decision:** `acl` is set per table in config; empty or missing means visible to nobody (warned at ingest). The schema document gets the same ACL because column names and comments can be sensitive too.
+- **Known limit:** no row-level ACLs in Phase 1. A table whose rows need different audiences can be split with views (each view gets its own ACL).
+
+## D32. Connection strings never appear in config or messages
+- **Decision:** the YAML names an environment variable (`dsn_env`); a value that looks like a DSN is rejected by the variable-name pattern. Connection errors are reported by exception class only, without the driver message, which can echo parameters.
+- **Reason:** "never log secrets".
+
+## D33. "Observed" modification time when the source has none
+- **Decision:** rows use `modified_column` when configured. Rows without one, and schema documents, get the snapshot time of the first ingest that saw the current content: the pipeline keeps the previous `source_modified_at` while the content hash is unchanged. The basis (`source` or `observed`) is stored in document metadata.
+- **Reason:** stamping "now" on every re-ingest would make everything look fresh forever.
+
+## D34. Postgres snapshot failures fail closed
+- **Decision:** a missing table or column, or a failed connection, raises before that table's rows are yielded. The run aborts: nothing is removed and the source isn't marked ingested. `oc ingest` reports the source as ABORTED, continues with the other sources and exits 1.
+- **Reason:** same rule as D5 and malformed `_acl.yaml` manifests (D6): a broken source must never silently drop or loosen access.

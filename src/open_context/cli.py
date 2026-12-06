@@ -17,8 +17,12 @@ import os
 import sys
 from pathlib import Path
 
+import psycopg
+
 from open_context.core.config import Settings, load_settings
 from open_context.core.connectors import build_connector, source_info
+from open_context.core.connectors.folder import AclManifestError
+from open_context.core.connectors.postgres import PostgresSourceError
 from open_context.core.embeddings import build_embedder
 from open_context.core.identity import IdentityDirectory
 from open_context.core.ingest.pipeline import IngestPipeline
@@ -57,7 +61,13 @@ def cmd_ingest(settings: Settings, only: str | None) -> int:
         return 1
     rc = 0
     for cfg in targets:
-        report = pipeline.run(build_connector(cfg), source_info(settings, cfg))
+        try:
+            report = pipeline.run(build_connector(cfg), source_info(settings, cfg))
+        except (PostgresSourceError, AclManifestError, psycopg.Error) as e:
+            # The run aborted before removing anything; previous data stays as it was.
+            print(f"{cfg.id}: ABORTED {type(e).__name__}: {e}", file=sys.stderr)
+            rc = 1
+            continue
         print(
             f"{cfg.id}: seen={report.documents_seen} written={report.documents_written} "
             f"chunks={report.chunks_written} removed={report.documents_removed} "

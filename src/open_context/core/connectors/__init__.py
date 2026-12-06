@@ -2,16 +2,32 @@
 
 from __future__ import annotations
 
-from open_context.core.config import Settings, SourceConfig
+import os
+
+from open_context.core.config import (
+    FolderSourceConfig,
+    PostgresSourceConfig,
+    Settings,
+    SourceConfig,
+)
 from open_context.core.connectors.folder import FolderConnector
+from open_context.core.connectors.postgres import PostgresConnector, PostgresSourceError
 from open_context.core.interfaces import Connector
 from open_context.core.models import SourceInfo
 
 
 def build_connector(cfg: SourceConfig) -> Connector:
     """Instantiate the connector for a configured source."""
-    if cfg.kind == "folder":
+    if isinstance(cfg, FolderSourceConfig):
         return FolderConnector(cfg.id, cfg.path)
+    if isinstance(cfg, PostgresSourceConfig):
+        dsn = os.environ.get(cfg.dsn_env, "")
+        if not dsn:
+            raise PostgresSourceError(
+                f"{cfg.id}: environment variable {cfg.dsn_env} is not set "
+                "(it must hold the connection string)"
+            )
+        return PostgresConnector(cfg, dsn)
     raise ValueError(f"unsupported source kind {cfg.kind!r}")  # pragma: no cover
 
 
