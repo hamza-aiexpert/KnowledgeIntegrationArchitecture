@@ -11,9 +11,12 @@ from typing import Any
 
 import gradio as gr
 import httpx
+from fastapi import FastAPI
+from fastapi.middleware.trustedhost import TrustedHostMiddleware
 
 from open_context.api_client import OpenContextClient
 from open_context.core.models import SearchHit
+from open_context.net import trusted_host_list
 from open_context.ui import views
 
 CSS = """
@@ -133,23 +136,34 @@ def build_ui(client: OpenContextClient) -> gr.Blocks:
     return demo
 
 
-def launch_options(host: str, port: int) -> dict[str, Any]:
-    """Gradio launch settings. Run history is OFF: Gradio would otherwise keep
-    every call's results in the browser (surviving an identity switch) and offer
-    to upload them to a Hugging Face bucket."""
-    return {
-        "server_name": host,
-        "server_port": port,
-        "css": CSS,
-        "show_error": False,
-        "run_history": False,
-        "footer_links": ["gradio", "settings"],
-    }
+def build_app(client: OpenContextClient) -> FastAPI:
+    """The UI as an ASGI app: Gradio mounted behind a Host-header check.
+
+    Mounting (instead of ``Blocks.launch``) lets the UI reject unexpected Host
+    headers like the API and MCP server do (DNS rebinding; see open_context.net).
+    Run history is OFF: Gradio would otherwise keep every call's results in the
+    browser (surviving an identity switch). Gradio's own MCP server stays off.
+    """
+    app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+    app.add_middleware(TrustedHostMiddleware, allowed_hosts=trusted_host_list())
+    mounted: FastAPI = gr.mount_gradio_app(
+        app,
+        build_ui(client),
+        path="/",
+        css=CSS,
+        show_error=False,
+        run_history=False,
+        footer_links=["gradio", "settings"],
+        mcp_server=False,
+    )
+    return mounted
 
 
 def run(api_url: str, host: str = "127.0.0.1", port: int = 7860) -> None:
-    """Launch the UI against the API at ``api_url``."""
+    """Serve the UI against the API at ``api_url``."""
+    import uvicorn
+
     # No usage analytics to third parties unless the operator explicitly opts in.
     os.environ.setdefault("GRADIO_ANALYTICS_ENABLED", "False")
     client = OpenContextClient(httpx.Client(base_url=api_url, timeout=30.0), client_name="ui")
-    build_ui(client).launch(**launch_options(host, port))
+    uvicorn.run(build_app(client), host=host, port=port, log_level="warning")

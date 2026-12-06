@@ -32,6 +32,10 @@ from open_context.core.service import ContextService
 from open_context.core.store.db import Database
 from open_context.core.store.pg_store import PgStore
 
+# TestClient sends "Host: testserver" and the MCP tests call "http://api"; production
+# allows only local hosts plus OC_ALLOWED_HOSTS.
+os.environ.setdefault("OC_ALLOWED_HOSTS", "testserver,api")
+
 REPO = Path(__file__).resolve().parent.parent
 SAMPLE_DOCS = REPO / "sample_data" / "docs"
 SAMPLE_CONFIG = REPO / "config" / "open_context.yaml"

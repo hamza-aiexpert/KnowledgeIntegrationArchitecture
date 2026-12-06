@@ -194,10 +194,15 @@ def test_ui_analytics_off_by_default(
     assert build_ui(ui[0]).analytics_enabled is False
 
 
-def test_launch_options_disable_run_history() -> None:
-    from open_context.ui.app import launch_options
+def test_served_app_disables_run_history_and_checks_host(
+    ui: tuple[OpenContextClient, Recorder],
+) -> None:
+    from open_context.ui.app import build_app
 
-    opts = launch_options("127.0.0.1", 7860)
-    assert opts["run_history"] is False
-    assert "runs" not in opts["footer_links"] and "api" not in opts["footer_links"]
-    assert opts["show_error"] is False
+    with TestClient(build_app(ui[0])) as web:
+        assert web.get("/").status_code == 200
+        assert web.get("/gradio_api/runs").status_code == 404  # run history off
+        assert web.get("/", headers={"Host": "evil.example"}).status_code == 400
+        assert web.get("/", headers={"Host": "localhost:7860"}).status_code == 200
+        page = web.get("/").text
+        assert "/gradio_api/runs" not in page

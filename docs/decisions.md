@@ -173,3 +173,19 @@ Format: **Decision**, then alternatives considered and the reason.
 ## D38. Golden set written from the documents, not from results
 - **Decision:** `eval/golden.yaml` was written from the sample documents and ACLs before the first run. After the first run scored 100%, six paraphrased questions with little word overlap were added (also before running them); no case was changed to pass.
 - **Reason:** an eval tuned to its results measures nothing.
+
+## D39. One application image; models baked in, no network at runtime
+- **Decision:** one `Dockerfile` image runs the API, MCP server, UI and CLI (`ingest`, `eval`). It installs CPU-only PyTorch on Linux (`[tool.uv.sources]` with the PyTorch CPU index, which removes about 15 CUDA packages from the lock), downloads the models at build time by running the real embedder and Docling once (`scripts/warm_models.py`), and then runs with `HF_HUB_OFFLINE=1` as an unprivileged user. Sample PDF/DOCX files are generated in a separate build stage, so `fpdf2` and `python-docx` stay out of the runtime image.
+- **Reason:** reproducible offline startup and a smaller image. The application never phones home after the build.
+
+## D40. Compose: one-shot `setup`, tools behind a profile
+- **Decision:** `docker compose up -d` starts `db`, then a one-shot `setup` (seed the sample ops DB and its read-only role, `oc init-db`), then `api` (healthchecked), then `mcp` and `ui`. `ingest` and `eval` are `tools`-profile services run with `docker compose run --rm`. `ingest` first resets the sample file times, so staleness is relative to today rather than to when the image was built.
+- **Reason:** meets "`docker compose up` plus one ingest command" with no manual steps in between.
+
+## D41. Local-only exposure and Host-header allow-lists (DNS rebinding)
+- **Decision:** compose publishes every port on `127.0.0.1` only. The API and UI use Starlette's `TrustedHostMiddleware`; the MCP server always gets explicit `TransportSecuritySettings`. All of them allow `localhost`, `127.0.0.1`, `::1` and the names in `OC_ALLOWED_HOSTS` (no wildcards). The UI is now served by mounting Gradio into a FastAPI app (`gr.mount_gradio_app`) so it gets the same check; run history stays off and Gradio's own MCP server is explicitly off.
+- **Reason:** identity is not authenticated, so the services must not be reachable from other machines, or from a web page that re-points its domain at 127.0.0.1. The MCP SDK enables DNS-rebinding protection only when bound to localhost, but in a container the server must bind `0.0.0.0`. Tests check that a foreign `Host` gets 400 on the API and UI, that the MCP host and origin checks reject rebinding hosts, and that `oc mcp` always passes the settings.
+
+## D42. Docker verification deferred until the software is final
+- **Decision:** the uv quickstart was run live: API, MCP over streamable HTTP and the UI, including the Host-header checks (foreign Host: 400 on the API and UI, 421 on MCP; foreign Origin: 403 on MCP; localhost: 200), an MCP `search` call per user, and the UI identity switch. The image build was started but stopped at the user's request because it takes long on this machine (dependency download). `docker compose up` plus `run ingest` is verified once the software is final, before the Phase 1 sign-off.
+- **Status:** `Dockerfile` and `docker-compose.yml` validate (`docker compose config`) but are **not yet verified end to end**.

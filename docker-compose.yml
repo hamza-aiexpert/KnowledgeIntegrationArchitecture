@@ -1,8 +1,25 @@
 name: open-context
 
 # Open Context local stack.
-# Slice 1 only defines the database. The API, MCP server and UI services are
-# added in later slices.
+#
+#   docker compose up -d             db, setup (sample DB + schema), api, mcp, ui
+#   docker compose run --rm ingest   ingest both sample sources
+#   docker compose run --rm eval     golden eval table
+#
+# All ports are published on 127.0.0.1 only: identity is a DEMO identity, not
+# authentication, so nothing here may be reachable from other machines.
+# Credentials below are demo defaults; override them in a .env file.
+
+x-app: &app
+  build: .
+  image: open-context:local
+  environment:
+    OC_DATABASE_URL: postgresql://${OC_DB_USER:-opencontext}:${OC_DB_PASSWORD:-opencontext-dev}@db:5432/${OC_DB_NAME:-opencontext}
+    OC_SAMPLE_PG_URL: postgresql://oc_reader:${OC_SAMPLE_READER_PASSWORD:-oc-reader-dev}@db:5432/oc_sample_ops
+    OC_SAMPLE_READER_PASSWORD: ${OC_SAMPLE_READER_PASSWORD:-oc-reader-dev}
+    # Docker service names the services call each other by (Host-header allow-list).
+    OC_ALLOWED_HOSTS: api,mcp,ui
+
 services:
   db:
     image: pgvector/pgvector:pg17
@@ -11,7 +28,7 @@ services:
       POSTGRES_PASSWORD: ${OC_DB_PASSWORD:-opencontext-dev}
       POSTGRES_DB: ${OC_DB_NAME:-opencontext}
     ports:
-      - "${OC_DB_PORT:-5433}:5432"
+      - "127.0.0.1:${OC_DB_PORT:-5433}:5432"
     volumes:
       - oc_pgdata:/var/lib/postgresql/data
     healthcheck:
@@ -19,6 +36,59 @@ services:
       interval: 3s
       timeout: 3s
       retries: 20
+
+  # One-shot: create/refresh the sample operations DB (read-only role) and the store schema.
+  setup:
+    <<: *app
+    command: ["sh", "-c", "python scripts/seed_sample_db.py && oc init-db"]
+    depends_on:
+      db: {condition: service_healthy}
+    restart: "no"
+
+  api:
+    <<: *app
+    command: ["oc", "api", "--host", "0.0.0.0", "--port", "8000"]
+    depends_on:
+      setup: {condition: service_completed_successfully}
+    ports:
+      - "127.0.0.1:${OC_API_PORT:-8000}:8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+      start_period: 20s
+
+  mcp:
+    <<: *app
+    command: ["oc", "mcp", "--transport", "streamable-http", "--host", "0.0.0.0", "--port", "8001", "--api-url", "http://api:8000"]
+    depends_on:
+      api: {condition: service_healthy}
+    ports:
+      - "127.0.0.1:${OC_MCP_PORT:-8001}:8001"
+
+  ui:
+    <<: *app
+    command: ["oc", "ui", "--api-url", "http://api:8000", "--host", "0.0.0.0", "--port", "7860"]
+    depends_on:
+      api: {condition: service_healthy}
+    ports:
+      - "127.0.0.1:${OC_UI_PORT:-7860}:7860"
+
+  # Tools (not started by `up`): docker compose run --rm ingest | eval
+  ingest:
+    <<: *app
+    profiles: [tools]
+    command: ["sh", "-c", "python scripts/prepare_sample_data.py --times-only > /dev/null && oc ingest"]
+    depends_on:
+      setup: {condition: service_completed_successfully}
+
+  eval:
+    <<: *app
+    profiles: [tools]
+    command: ["oc", "eval"]
+    depends_on:
+      setup: {condition: service_completed_successfully}
 
 volumes:
   oc_pgdata:

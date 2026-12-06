@@ -1,0 +1,17 @@
+.venv
+.git
+.github
+.mypy_cache
+.ruff_cache
+.pytest_cache
+**/__pycache__
+**/*.pyc
+.env
+.env.*
+!.env.example
+tests
+docs
+.claude
+# Generated in the image from scripts/prepare_sample_data.py
+sample_data/docs/**/*.pdf
+sample_data/docs/**/*.docx

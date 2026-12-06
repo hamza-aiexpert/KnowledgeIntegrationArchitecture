@@ -28,6 +28,7 @@ from open_context.api_client import (
     ApiNotFoundError,
     AsyncOpenContextClient,
 )
+from open_context.net import mcp_transport_security
 
 log = logging.getLogger(__name__)
 
@@ -139,4 +140,7 @@ def run(
     if transport == "stdio":
         server.run("stdio")
     else:
-        server.run("streamable-http", host=host, port=port)
+        # Always on, also when bound to 0.0.0.0 in a container (see open_context.net).
+        server.run(
+            "streamable-http", host=host, port=port, transport_security=mcp_transport_security()
+        )

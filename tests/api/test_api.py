@@ -140,3 +140,10 @@ def test_internal_errors_do_not_leak_details(
         r = c.post("/v1/search", json={"query": "x"}, headers=as_user("alice"))
     assert r.status_code == 500
     assert r.json() == {"detail": "internal error"} and "hunter2" not in r.text
+
+
+def test_unexpected_host_header_is_rejected(client: TestClient) -> None:
+    """DNS-rebinding protection: only allowed Host headers reach the API."""
+    r = client.get("/health", headers={"Host": "evil.example:8000"})
+    assert r.status_code == 400
+    assert client.get("/health", headers={"Host": "localhost:8000"}).status_code == 200

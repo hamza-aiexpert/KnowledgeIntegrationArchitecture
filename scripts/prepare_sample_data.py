@@ -1,8 +1,9 @@
 """Generate the binary sample documents (PDF, DOCX) and set reproducible file times.
 
-Usage: uv run python scripts/prepare_sample_data.py [--docs sample_data/docs]
+Usage: uv run python scripts/prepare_sample_data.py [--docs sample_data/docs] [--times-only]
 
-Needs the dev dependencies (fpdf2, python-docx). Safe to re-run.
+Generating needs the dev dependencies (fpdf2, python-docx); ``--times-only`` only
+resets file times (staleness is relative to now), so it needs neither. Safe to re-run.
 """
 
 from __future__ import annotations
@@ -13,8 +14,6 @@ import time
 from pathlib import Path
 
 import yaml
-from docx import Document as DocxDocument
-from fpdf import FPDF
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -77,6 +76,8 @@ PERF_REVIEW = [
 
 def write_pdf(path: Path, pages: list[tuple[str, list[str]]]) -> None:
     """Write a simple multi-page PDF, one heading + paragraphs per page."""
+    from fpdf import FPDF
+
     pdf = FPDF()
     for heading, paras in pages:
         pdf.add_page()
@@ -91,6 +92,8 @@ def write_pdf(path: Path, pages: list[tuple[str, list[str]]]) -> None:
 
 def write_docx(path: Path, items: list[tuple[str, int]]) -> None:
     """Write a DOCX; level >= 0 is a heading level, -1 a paragraph."""
+    from docx import Document as DocxDocument
+
     doc = DocxDocument()
     for text, level in items:
         if level >= 0:
@@ -118,8 +121,13 @@ def set_times(docs: Path, manifest: Path) -> None:
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--docs", type=Path, default=ROOT / "sample_data" / "docs")
+    ap.add_argument("--times-only", action="store_true", help="only reset file times")
     args = ap.parse_args()
     docs: Path = args.docs
+    if args.times_only:
+        print("Setting modified times:")
+        set_times(docs, docs.parent / "modified_dates.yaml")
+        return
     write_pdf(docs / "policies" / "travel_policy.pdf", TRAVEL_POLICY_PAGES)
     write_pdf(docs / "finance" / "q3_2026_financials.pdf", Q3_PAGES)
     write_docx(docs / "policies" / "leave_policy.docx", LEAVE_POLICY)

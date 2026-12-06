@@ -1,3 +1,274 @@
 # Open Context
 
-Work in progress. See docs/decisions.md.
+A self-hostable, permission-aware context layer for AI agents. Open Context
+ingests company data (documents and databases), keeps every passage tied to its
+source, freshness and access-control list, and serves it to agents through
+**MCP** and an **HTTP API**, and to people through a **Gradio UI**. The same
+question returns different results for different users, and nothing a user may
+not see ever leaves the server.
+
+Status: **Phase 1** (folder and PostgreSQL sources, hybrid search, permissions,
+audit, feedback, MCP, API, UI, eval). Design decisions: [docs/decisions.md](docs/decisions.md).
+Latest eval: [docs/eval_results.md](docs/eval_results.md).
+
+> **Demo identity, not authentication.** Callers say who they are (`X-OC-User`
+> header, the MCP `caller` argument, the UI's identity selector). That is enough
+> to demonstrate permission-aware retrieval, but anyone who can reach the
+> services can act as anyone. Everything is bound to `127.0.0.1` for this reason.
+> Real authentication is planned for a later phase.
+
+---
+
+## Quickstart (Docker, ~10 minutes)
+
+> Status: the Docker path is written but not yet verified end to end (see
+> decision D42). The uv path below is verified.
+
+Needs Docker with Compose v2 and about 6 GB of free disk. The first build
+downloads CPU-only PyTorch, Docling and the embedding models, which takes
+5-10 minutes; later starts take seconds.
+
+```bash
+docker compose up -d --build      # db, setup, api, mcp, ui
+docker compose run --rm ingest    # ingest the sample documents and database
+```
+
+`ingest` should print two lines with `errors=0`:
+
+```
+company-docs: seen=18 written=18 chunks=40 removed=0 errors=0
+ops-db: seen=17 written=17 chunks=17 removed=0 errors=0
+```
+
+Then:
+
+| What | Where |
+|---|---|
+| UI | http://localhost:7860 |
+| API (OpenAPI docs) | http://localhost:8000/docs |
+| MCP (streamable HTTP) | http://localhost:8001/mcp |
+| Eval table | `docker compose run --rm eval` |
+
+Stop with `docker compose down` (add `-v` to delete the database volume).
+
+### What the sample data contains
+
+A fictional company, Halcyon Robotics, with four demo users:
+
+| User | Groups | Sees, for example |
+|---|---|---|
+| `alice` | engineering, all-staff | runbooks, architecture, the postmortem |
+| `bob` | hr, all-staff | salary bands, HR investigations, review process |
+| `carol` | finance, executives, all-staff | budget, Q3 financials, Project Falcon, contracts |
+| `dave` | contractors | public docs, the onboarding checklist, the product catalog |
+
+Two sources:
+- **company-docs**: `sample_data/docs` (Markdown, text, PDF, DOCX). Access comes
+  from `_acl.yaml` files in each folder.
+- **ops-db**: a PostgreSQL database (products, customers, contracts and leads),
+  read through a read-only role. Access is set per table in
+  `config/open_context.yaml`.
+
+Some documents are deliberately old, to show stale badges. One folder and one
+table have no access rules at all, so nobody can see them.
+
+### A two-minute tour of the UI
+
+1. Open http://localhost:7860. The identity selector at the top says
+   **Demo identity**; it starts as Alice.
+2. Search for `salary band for a Staff Engineer`. Alice gets no salary data, and
+   the page shows **🔒 N results hidden by access rules**: a count only, never titles or text.
+3. Switch the identity to **Bob Okafor** (HR). The same search runs again as Bob and now
+   returns *Salary Bands 2026* with its citation and dates.
+4. Search for `hotel limit per night`. The travel policy result has an orange
+   **STALE · N days old** badge: it is older than the source's freshness threshold.
+5. Rate any result with 👍 or 👎 and add a comment.
+6. Open **Sources**: the document counts include only what the current identity
+   may read. Open **Audit**: the identity's own calls, with the channel (`ui`, `mcp`,
+   `api`), the query, how many results were returned and how many were hidden.
+
+### Connect an agent over MCP
+
+The server exposes three tools: `search`, `get_document` and `submit_feedback`.
+Each takes `caller`, the demo user to act as. Results carry `citation`
+(source, document, page or heading, table row) and `freshness`
+(modified, ingested, `is_stale`).
+
+Claude Code:
+
+```bash
+claude mcp add --transport http open-context http://localhost:8001/mcp
+```
+
+Any MCP client that supports streamable HTTP can use `http://localhost:8001/mcp`.
+For clients that only launch stdio servers, run the MCP server locally against
+the API (needs the uv setup below):
+
+```json
+{
+  "mcpServers": {
+    "open-context": {
+      "command": "uv",
+      "args": ["--directory", "/path/to/open-context", "run", "oc", "mcp",
+               "--transport", "stdio", "--api-url", "http://localhost:8000"]
+    }
+  }
+}
+```
+
+Then ask, for example: *"As carol, when does the Polder Foods contract end? Cite the source."*
+
+### Call the API
+
+```bash
+curl -s http://localhost:8000/v1/search \
+  -H "X-OC-User: dave" -H "Content-Type: application/json" \
+  -d '{"query": "Is the Kestrel K1 still sold?", "k": 3}'
+```
+
+(In Windows PowerShell use `curl.exe` and escape the inner quotes, or use
+`Invoke-RestMethod`.) Endpoints: `POST /v1/search`, `GET /v1/documents/{id}`,
+`POST /v1/feedback`, `GET /v1/sources`, `GET /v1/audit`, `GET /v1/demo-users`,
+`GET /health`. Without a valid `X-OC-User` the API answers 401. For a document
+the caller may not read it answers 404, exactly as if it did not exist.
+
+---
+
+## Without Docker (uv)
+
+Needs Python 3.12, [uv](https://docs.astral.sh/uv/) and a PostgreSQL 17 server
+with pgvector. The easiest database is the compose one: `docker compose up -d db`
+(on `localhost:5433`).
+
+```bash
+uv sync --extra ml                                   # app + Docling + sentence-transformers
+cp .env.example .env                                 # DB URLs (edit if your DB differs)
+uv run python scripts/prepare_sample_data.py         # generate sample PDF/DOCX, set file dates
+uv run --env-file .env python scripts/seed_sample_db.py   # sample ops DB + read-only role
+uv run --env-file .env oc ingest                     # first run downloads the models
+```
+
+Run the services, each in its own terminal:
+
+```bash
+uv run --env-file .env oc api                                  # http://127.0.0.1:8000
+uv run oc mcp --transport streamable-http                      # http://127.0.0.1:8001/mcp
+uv run oc ui                                                   # http://127.0.0.1:7860
+```
+
+Useful commands:
+
+```bash
+uv run --env-file .env oc search --as alice "deployment rollback"   # quick CLI search
+uv run --env-file .env oc eval                                       # golden eval table
+uv run --env-file .env oc eval --json eval.json --min-hit-rate 0.9  # CI-style gate
+```
+
+`uv sync` without `--extra ml` installs a light setup (no models). It is enough
+for the tests, lint and type-check, which use a deterministic fake embedder.
+
+---
+
+## Configuration
+
+Everything is in [`config/open_context.yaml`](config/open_context.yaml) (path
+override: `OC_CONFIG`). Secrets come only from the environment:
+
+| Variable | Purpose |
+|---|---|
+| `OC_DATABASE_URL` | Open Context's own store (PostgreSQL + pgvector) |
+| `OC_SAMPLE_PG_URL` | Connection string for the `ops-db` source (named by `dsn_env` in the config) |
+| `OC_EMBEDDING_PROVIDER` | `sentence-transformers` (default) or `fake` (tests/offline) |
+| `OC_ALLOWED_HOSTS` | Extra `Host` header names the services accept (default: localhost only) |
+| `OC_API_URL` | API base URL for `oc mcp` and `oc ui` |
+
+**Folder source.** Access comes from `_acl.yaml` files. The nearest file up the
+folder tree wins, and `files:` entries override `default:` for files in that
+folder. A file that no manifest covers is visible to nobody.
+
+```yaml
+# sample_data/docs/engineering/_acl.yaml
+default: [group:engineering]
+files:
+  incident_postmortem_2026_09.md: [group:engineering, group:executives]
+```
+
+**PostgreSQL source.** It is read-only: one read-only transaction per snapshot,
+plus a SELECT-only role of your own. Only the listed columns are read. Each row
+becomes a document cited as `table <schema.table>, row <key>`, and each table
+also gets a schema document. Views work too: use one to join in names, like the
+sample's `sales.contract_summary`.
+
+```yaml
+- id: ops-db
+  kind: postgres
+  dsn_env: OC_SAMPLE_PG_URL
+  stale_after_days: 365
+  tables:
+    - name: sales.customers
+      key: [id]
+      columns: [name, industry, region, tier, account_manager, notes, updated_at]
+      title: "Customer: {name}"
+      modified_column: updated_at
+      acl: [group:all-staff]          # omit = visible to nobody
+```
+
+After changing ACLs or data, run `oc ingest` again. Each run is a full snapshot:
+documents are replaced with their new ACLs, and removed ones disappear. If a
+source fails, the run stops and the previous data stays as it was.
+
+---
+
+## Security model
+
+- **Permission filtering happens inside the SQL that ranks results**, for both
+  the vector and the keyword search. Content the caller may not see never
+  reaches application code, the API response, MCP or the UI. A recorded-traffic
+  test checks the UI side.
+- **Default deny** everywhere: a missing or empty ACL means nobody.
+- **Every result has provenance**: source, URI, citation label, the source
+  modified time, the ingested time and the stale flag.
+- **Every call is audited**, including denials and errors. If the audit write
+  fails, the call fails.
+- **Local only**: Docker ports are published on `127.0.0.1`, and the API, MCP
+  server and UI reject unexpected `Host` headers (DNS-rebinding protection).
+
+Known limits in Phase 1:
+- The identity is a demo identity, not authentication.
+- The "N results hidden" count tells a user that matching restricted content
+  exists. Turn it off with `retrieval.report_hidden_count: false`.
+- Source names and kinds are visible to every user.
+- PostgreSQL ACLs are per table, not per row (use views to split audiences).
+- There is no LLM answer generation yet: results are passages with citations.
+
+---
+
+## Development
+
+```bash
+uv sync                                      # dev tools included by default
+docker compose up -d db                      # test database on localhost:5433
+uv run --env-file .env pytest                # OC_TEST_DATABASE_URL from .env
+uv run ruff check . && uv run ruff format --check .
+uv run mypy
+```
+
+Integration tests create and drop their own databases, and the leak suites use
+canary strings. `OC_RUN_ML=1` also runs the Docling tests. CI runs everything on
+each push (`.github/workflows/ci.yml`).
+
+```
+src/open_context/
+  core/            models, interfaces, config, connectors, parsers, ingest, store,
+                   retrieval, policy, identity, audit, feedback, service (the one core)
+  api/             FastAPI app (thin layer over ContextService)
+  mcp_server/      MCP server (thin client of the API)
+  ui/              Gradio UI (thin client of the API)
+  eval/            golden-set eval (oc eval)
+  net.py           Host-header allow-lists
+config/            open_context.yaml
+sample_data/       demo users, documents with _acl.yaml, ops database seed
+eval/golden.yaml   37 golden questions (retrieval, staleness, permission)
+scripts/           sample data, sample DB seed, model warm-up
+docs/              decisions.md, eval_results.md
+```

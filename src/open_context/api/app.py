@@ -13,6 +13,7 @@ from contextlib import asynccontextmanager
 from typing import Annotated, Literal
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
+from fastapi.middleware.trustedhost import TrustedHostMiddleware
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
@@ -31,6 +32,7 @@ from open_context.core.service import (
     NotFoundError,
     UnknownUserError,
 )
+from open_context.net import trusted_host_list
 
 log = logging.getLogger(__name__)
 
@@ -103,6 +105,8 @@ def create_app(
         "is a DEMO identity, not authentication.",
         lifespan=lifespan,
     )
+    # Reject unexpected Host headers (DNS rebinding); see open_context.net.
+    app.add_middleware(TrustedHostMiddleware, allowed_hosts=trusted_host_list())
 
     @app.exception_handler(UnknownUserError)
     async def _unknown_user(_: Request, __: UnknownUserError) -> JSONResponse:
