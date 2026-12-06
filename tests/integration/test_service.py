@@ -105,3 +105,89 @@ def test_audit_failure_fails_closed(
     monkeypatch.setattr(service._audit, "record", broken)
     with pytest.raises(RuntimeError):
         service.search("alice", "deployment")
+
+
+# -- answers -----------------------------------------------------------------------
+
+from conftest import EchoLLM, ScriptedLLM  # noqa: E402
+from open_context.core.llm import LLMError  # noqa: E402
+from open_context.core.service import AnswerUnavailableError  # noqa: E402
+
+
+def _answer_rows(settings: Settings) -> list[tuple[object, ...]]:
+    with psycopg.connect(settings.database.url) as c:
+        return c.execute(
+            "SELECT status, target_id, returned_ids, hidden_count, query FROM audit_log "
+            "WHERE action = 'answer' ORDER BY id"
+        ).fetchall()
+
+
+def test_answer_is_audited_with_passages_sent_to_model(
+    answer_service: ContextService, settings: Settings, echo_llm: EchoLLM
+) -> None:
+    ans = answer_service.answer("alice", "hotel limit per night", channel="ui")
+    assert ans.status == "answered" and ans.model == "fake:echo" and len(echo_llm.calls) == 1
+    assert len(ans.sources) == settings.llm.max_passages  # default k for answers
+    ((status, target, returned, hidden, query),) = _answer_rows(settings)
+    assert (status, target, query) == ("ok", "fake:echo", "hotel limit per night")
+    assert returned == [h.chunk_id for h in ans.sources] and hidden == ans.hidden_count
+    with psycopg.connect(settings.database.url) as c:
+        cols = {
+            r[0]
+            for r in c.execute(
+                "SELECT column_name FROM information_schema.columns WHERE table_name = 'audit_log'"
+            )
+        }
+    assert not cols & {"prompt", "answer", "text"}  # the prompt and answer are never stored
+
+
+def test_answer_disabled_is_reported_and_audited(
+    service: ContextService, settings: Settings
+) -> None:
+    assert service.answers_enabled is False
+    with pytest.raises(AnswerUnavailableError, match="not configured"):
+        service.answer("alice", "anything")
+    assert [r[0] for r in _answer_rows(settings)] == ["llm_disabled"]
+
+
+def test_answer_llm_failure_is_safe_and_audited(settings: Settings) -> None:
+    llm = ScriptedLLM(error=LLMError("the LLM server at http://127.0.0.1:11434 is not reachable"))
+    svc = ContextService.from_settings(settings, llm=llm)
+    try:
+        with pytest.raises(AnswerUnavailableError, match="not reachable"):
+            svc.answer("bob", "salary bands")
+    finally:
+        svc.close()
+    ((status, _, returned, _, _),) = _answer_rows(settings)
+    assert status == "llm_error" and returned  # what was sent before the failure is recorded
+
+
+@pytest.mark.parametrize(
+    ("reply", "status"),
+    [("NOT_FOUND", "no_answer"), ("It is 42.", "uncited"), ("It is 42 [99].", "uncited")],
+)
+def test_answer_without_valid_citation_is_withheld(
+    settings: Settings, reply: str, status: str
+) -> None:
+    svc = ContextService.from_settings(settings, llm=ScriptedLLM(reply))
+    try:
+        ans = svc.answer("dave", "guest wifi password")
+    finally:
+        svc.close()
+    assert ans.status == status and ans.text is None and ans.cited == [] and ans.sources
+    assert _answer_rows(settings)[0][0] == status
+
+
+def test_answer_validation_and_unknown_user(answer_service: ContextService) -> None:
+    with pytest.raises(InvalidRequestError):
+        answer_service.answer("alice", "   ")
+    with pytest.raises(InvalidRequestError):
+        answer_service.answer("alice", "q", k=0)
+    with pytest.raises(UnknownUserError):
+        answer_service.answer("mallory", "q")
+
+
+def test_stale_citation_is_flagged(answer_service: ContextService) -> None:
+    ans = answer_service.answer("bob", "business meals reimbursed alcohol", k=1)
+    assert ans.sources[0].citation.source_uri.endswith("expense_policy.md")
+    assert ans.sources[0].freshness.is_stale and ans.uses_stale_sources

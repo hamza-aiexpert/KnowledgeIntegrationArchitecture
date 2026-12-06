@@ -238,3 +238,55 @@ def service(settings: Settings) -> Iterator[ContextService]:
         yield svc
     finally:
         svc.close()
+
+
+# -- LLM fakes (answer generation) -------------------------------------------------
+
+
+class EchoLLM:
+    """A worst-case model: repeats its whole input back, citing passage 1.
+
+    Whatever it was sent therefore also appears in the answer, so checking the
+    answer checks the prompt too. Every call is recorded.
+    """
+
+    model_id = "fake:echo"
+
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, str]] = []
+
+    def complete(self, system: str, user: str) -> str:
+        self.calls.append((system, user))
+        return f"From the passages [1]: {user}"
+
+
+class ScriptedLLM:
+    """Returns a fixed reply, or raises ``error`` if set."""
+
+    model_id = "fake:scripted"
+
+    def __init__(self, reply: str = "", error: Exception | None = None) -> None:
+        self.reply = reply
+        self.error = error
+        self.calls: list[tuple[str, str]] = []
+
+    def complete(self, system: str, user: str) -> str:
+        self.calls.append((system, user))
+        if self.error is not None:
+            raise self.error
+        return self.reply
+
+
+@pytest.fixture
+def echo_llm() -> EchoLLM:
+    return EchoLLM()
+
+
+@pytest.fixture
+def answer_service(settings: Settings, echo_llm: EchoLLM) -> Iterator[ContextService]:
+    """A ContextService over the ingested test DB whose LLM is ``echo_llm``."""
+    svc = ContextService.from_settings(settings, llm=echo_llm)
+    try:
+        yield svc
+    finally:
+        svc.close()

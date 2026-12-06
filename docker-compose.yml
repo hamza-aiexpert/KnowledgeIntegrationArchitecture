@@ -19,6 +19,10 @@ x-app: &app
     OC_SAMPLE_READER_PASSWORD: ${OC_SAMPLE_READER_PASSWORD:-oc-reader-dev}
     # Docker service names the services call each other by (Host-header allow-list).
     OC_ALLOWED_HOSTS: api,mcp,ui
+    # Ollama on the host machine (answer generation); see config/open_context.yaml.
+    OC_LLM_BASE_URL: ${OC_LLM_BASE_URL:-http://host.docker.internal:11434}
+  extra_hosts:
+    - "host.docker.internal:host-gateway"
 
 services:
   db:

@@ -147,3 +147,28 @@ def test_unexpected_host_header_is_rejected(client: TestClient) -> None:
     r = client.get("/health", headers={"Host": "evil.example:8000"})
     assert r.status_code == 400
     assert client.get("/health", headers={"Host": "localhost:8000"}).status_code == 200
+
+
+# -- answers -----------------------------------------------------------------------
+
+
+def test_answer_endpoint(settings: Settings) -> None:
+    from conftest import EchoLLM
+    from open_context.core.service import ContextService
+
+    svc = ContextService.from_settings(settings, llm=EchoLLM())
+    with TestClient(create_app(settings, service_factory=lambda _: svc)) as c:
+        assert c.post("/v1/answer", json={"query": "x"}).status_code == 401
+        assert c.post("/v1/answer", json={"query": ""}, headers=as_user("alice")).status_code == 422
+        r = c.post("/v1/answer", json={"query": "x", "k": 21}, headers=as_user("alice"))
+        assert r.status_code == 422
+        r = c.post("/v1/answer", json={"query": "guest wifi", "k": 2}, headers=as_user("dave"))
+        body = r.json()
+        assert r.status_code == 200 and body["status"] == "answered"
+        assert len(body["sources"]) == 2 and body["model"] == "fake:echo"
+
+
+def test_answer_disabled_returns_503(client: TestClient) -> None:
+    r = client.post("/v1/answer", json={"query": "x"}, headers=as_user("alice"))
+    assert r.status_code == 503
+    assert r.json() == {"detail": "answer generation is not configured on this server"}

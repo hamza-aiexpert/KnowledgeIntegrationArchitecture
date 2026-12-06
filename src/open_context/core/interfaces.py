@@ -2,7 +2,7 @@
 
 Every pluggable piece of Open Context is described here as a ``Protocol`` so an
 implementation can be replaced without touching callers. Interfaces for later
-slices (LLMProvider) are added when those slices land.
+slices are added when those slices land.
 """
 
 from __future__ import annotations
@@ -149,4 +149,24 @@ class DocumentReader(Protocol):
         None means "not found or not permitted"; the two are deliberately
         indistinguishable so callers cannot probe for existence.
         """
+        ...
+
+
+@runtime_checkable
+class LLMProvider(Protocol):
+    """Generates text from a system prompt and a user message.
+
+    Implementations receive only passages the caller may read (the core builds
+    the prompt from already-filtered hits). They must not log prompts or
+    completions, and must raise ``open_context.core.llm.LLMError`` with a
+    message that is safe to show to a user.
+    """
+
+    @property
+    def model_id(self) -> str:
+        """Provider and model, e.g. ``ollama:qwen2.5:7b`` (recorded in the audit log)."""
+        ...
+
+    def complete(self, system: str, user: str) -> str:
+        """Return the model's reply to ``user`` under ``system``."""
         ...

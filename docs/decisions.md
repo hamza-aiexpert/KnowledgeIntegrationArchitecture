@@ -190,6 +190,18 @@ Format: **Decision**, then alternatives considered and the reason.
 - **Decision:** the uv quickstart was run live: API, MCP over streamable HTTP and the UI, including the Host-header checks (foreign Host: 400 on the API and UI, 421 on MCP; foreign Origin: 403 on MCP; localhost: 200), an MCP `search` call per user, and the UI identity switch. The image build was started but stopped at the user's request because it takes long on this machine (dependency download). `docker compose up` plus `run ingest` is verified once the software is final, before the Phase 1 sign-off.
 - **Status:** `Dockerfile` and `docker-compose.yml` validate (`docker compose config`) but are **not yet verified end to end**.
 
-## D43. Optional LLM Answer panel not built in Phase 1
+## D43. Optional LLM Answer panel not built in Phase 1 (superseded by D44)
 - **Decision:** skipped at the user's request. Phase 1 returns passages with citations and freshness; no answer generation, and no `LLMProvider` interface yet.
 - **Consequence:** the UI and every client work with no LLM, as the spec requires. When answer generation is added, it must take only the caller's already-filtered hits as input, so it cannot widen access.
+
+## D44. LLM answers: local Ollama, fed only the caller's filtered hits
+- **Decision:** answer generation is added as `ContextService.answer`, exposed as `POST /v1/answer`, the MCP tool `answer` and an "Answer with LLM" button in the UI. The `LLMProvider` interface has one implementation, `OllamaProvider` (plain HTTP to Ollama's `/api/chat`, default model `qwen2.5:7b`), chosen by the user so that no content leaves the machine. `llm.provider: none` turns it off; then the endpoint answers 503 and search is unaffected.
+- **Access:** `answer` runs the same permission-filtered retrieval as `search`, and the prompt is built only from those `SearchHit`s (`core/answer.py` never reads the store). A leak suite uses a model that echoes its whole prompt, checks every prompt and answer for every user and probe against the canary matrix, and was shown to fail (4 of 4 users) when retrieval was given extra groups.
+- **Provenance:** the reply must cite passages as `[n]`. Citations of passages the model was not given are removed; a reply with no valid citation is withheld (`status: uncited`), `NOT_FOUND` becomes `no_answer`, and with no permitted passages the model is not called (`no_sources`). Every answer returns the numbered passages it was generated from, each with citation and freshness, and `uses_stale_sources` when a cited passage is stale.
+- **Prompt injection:** passages are wrapped in `<passage>` tags (tags inside the text are stripped) and the system prompt says they are data, not instructions. This lowers the risk but does not remove it; a model can still be misled by a document the caller may read. It cannot be given content the caller may not read.
+- **Audit:** action `answer`, `target_id` = model id, `returned_ids` = the chunks sent to the model, statuses `ok`, `no_answer`, `uncited`, `no_sources`, `llm_error`, `llm_disabled`. Prompts and answers are never stored or logged.
+- **Not done:** answer quality is not evaluated (the golden set measures retrieval), and it was not run against a live Ollama on this machine (Ollama is not installed); the provider is tested against a mock transport, and the "Ollama not running" path was run live.
+
+## D45. Local URLs use 127.0.0.1, not localhost
+- **Decision:** `.env` / `.env.example` and the README use `127.0.0.1:5433` for the database.
+- **Reason:** since D41 the compose port is published on `127.0.0.1` only. On this Windows machine `localhost` tries `::1` first, and that attempt hangs until a timeout: a connection took 20 s instead of 0.03 s, which made every first query of the services and the test suite very slow.

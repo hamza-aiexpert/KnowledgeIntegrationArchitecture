@@ -13,16 +13,19 @@ from __future__ import annotations
 import logging
 import re
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from typing import TypeVar
 
+from open_context.core.answer import build_prompt, parse_reply
 from open_context.core.audit import AuditLog
 from open_context.core.config import Settings
 from open_context.core.embeddings import build_embedder
 from open_context.core.feedback import FeedbackStore, FeedbackTargetNotFoundError
 from open_context.core.identity import IdentityDirectory, UnknownUserError
-from open_context.core.interfaces import AccessPolicy, DocumentReader, Retriever
+from open_context.core.interfaces import AccessPolicy, DocumentReader, LLMProvider, Retriever
+from open_context.core.llm import LLMError, build_llm
 from open_context.core.models import (
+    Answer,
     AuditEntry,
     DemoUser,
     DocumentView,
@@ -53,7 +56,12 @@ class NotFoundError(LookupError):
     """The target does not exist or the caller may not see it (indistinguishable)."""
 
 
+class AnswerUnavailableError(RuntimeError):
+    """Answer generation is disabled or the LLM failed. The message is safe to show."""
+
+
 __all__ = [
+    "AnswerUnavailableError",
     "ContextService",
     "InvalidRequestError",
     "NotFoundError",
@@ -79,6 +87,7 @@ class ContextService:
         sources: SourceStatusReader,
         audit: AuditLog,
         feedback: FeedbackStore,
+        llm: LLMProvider | None = None,
         on_close: Callable[[], None] = lambda: None,
     ) -> None:
         self._settings = settings
@@ -89,12 +98,23 @@ class ContextService:
         self._sources = sources
         self._audit = audit
         self._feedback = feedback
+        self._llm = llm
         self._on_close = on_close
 
     @classmethod
-    def from_settings(cls, settings: Settings) -> ContextService:
-        """Wire the default Postgres-backed implementation."""
+    def from_settings(cls, settings: Settings, llm: LLMProvider | None = None) -> ContextService:
+        """Wire the default Postgres-backed implementation.
+
+        ``llm`` overrides the provider from ``settings.llm`` (tests pass a fake).
+        """
         db = Database(settings.database.url)
+        llm = llm or build_llm(settings.llm)
+
+        def close() -> None:
+            db.close()
+            if (llm_close := getattr(llm, "close", None)) is not None:
+                llm_close()
+
         return cls(
             settings=settings,
             directory=IdentityDirectory.from_yaml(settings.identity.directory),
@@ -104,7 +124,8 @@ class ContextService:
             sources=SourceStatusReader(db),
             audit=AuditLog(db),
             feedback=FeedbackStore(db),
-            on_close=db.close,
+            llm=llm,
+            on_close=close,
         )
 
     def close(self) -> None:
@@ -156,13 +177,7 @@ class ContextService:
             "channel": channel,
             "query": query[:MAX_QUERY_CHARS],
         }
-        if not query or len(query) > MAX_QUERY_CHARS:
-            self._audit.record(**base, status="invalid")  # type: ignore[arg-type]
-            raise InvalidRequestError(f"query must be 1-{MAX_QUERY_CHARS} characters")
-        k = self._settings.retrieval.default_k if k is None else k
-        if not 1 <= k <= self._settings.retrieval.max_k:
-            self._audit.record(**base, status="invalid")  # type: ignore[arg-type]
-            raise InvalidRequestError(f"k must be 1-{self._settings.retrieval.max_k}")
+        k = self._validated_k(base, query, k, self._settings.retrieval.default_k)
         try:
             results, ms = self._timed(lambda: self._retriever.search(query, principals, k))
         except Exception:
@@ -177,6 +192,103 @@ class ContextService:
             duration_ms=ms,
         )
         return results
+
+    def _validated_k(
+        self, base: Mapping[str, object], query: str, k: int | None, default: int
+    ) -> int:
+        """Check query and k; audit and raise ``InvalidRequestError`` if invalid."""
+        if not query or len(query) > MAX_QUERY_CHARS:
+            self._audit.record(**base, status="invalid")  # type: ignore[arg-type]
+            raise InvalidRequestError(f"query must be 1-{MAX_QUERY_CHARS} characters")
+        k = default if k is None else k
+        if not 1 <= k <= self._settings.retrieval.max_k:
+            self._audit.record(**base, status="invalid")  # type: ignore[arg-type]
+            raise InvalidRequestError(f"k must be 1-{self._settings.retrieval.max_k}")
+        return k
+
+    @property
+    def answers_enabled(self) -> bool:
+        """True if an LLM is configured for answer generation."""
+        return self._llm is not None
+
+    def answer(
+        self, user_id: str, query: str, k: int | None = None, channel: str = "api"
+    ) -> Answer:
+        """Answer ``query`` from the caller's permitted passages only, audited.
+
+        The passages come from the same permission-filtered retrieval as
+        ``search``; the LLM receives nothing else. The audit entry records which
+        passages were sent to which model (never the prompt or the answer text).
+        """
+        channel = _channel(channel)
+        query = (query or "").strip()
+        identity = self._resolve(user_id, "answer", channel, query=query[:MAX_QUERY_CHARS])
+        principals = self._policy.principals_for(identity)
+        llm = self._llm
+        base: dict[str, object] = {
+            "user_id": identity.user_id,
+            "principals": principals,
+            "action": "answer",
+            "channel": channel,
+            "query": query[:MAX_QUERY_CHARS],
+            "target_id": llm.model_id[:200] if llm else None,
+        }
+        if llm is None:
+            self._audit.record(**base, status="llm_disabled")  # type: ignore[arg-type]
+            raise AnswerUnavailableError("answer generation is not configured on this server")
+        k = self._validated_k(base, query, k, self._settings.llm.max_passages)
+        t0 = time.perf_counter()
+        try:
+            results = self._retriever.search(query, principals, k)
+        except Exception:
+            log.exception("answer retrieval failed")
+            self._audit.record(**base, status="error")  # type: ignore[arg-type]
+            raise
+        if not results.hits:
+            self._audit.record(
+                **base,  # type: ignore[arg-type]
+                status="no_sources",
+                hidden_count=results.hidden_count,
+                duration_ms=int((time.perf_counter() - t0) * 1000),
+            )
+            return Answer(
+                query=query,
+                status="no_sources",
+                sources=[],
+                model=llm.model_id,
+                hidden_count=results.hidden_count,
+            )
+        prompt = build_prompt(query, results.hits, self._settings.llm.max_context_chars)
+        sent = [h.chunk_id for h in prompt.hits]
+        try:
+            raw = llm.complete(prompt.system, prompt.user)
+        except LLMError as e:
+            self._audit.record(
+                **base,  # type: ignore[arg-type]
+                status="llm_error",
+                returned_ids=sent,
+                hidden_count=results.hidden_count,
+                duration_ms=int((time.perf_counter() - t0) * 1000),
+            )
+            raise AnswerUnavailableError(str(e)) from None
+        reply = parse_reply(raw, len(prompt.hits))
+        self._audit.record(
+            **base,  # type: ignore[arg-type]
+            status=reply.status if reply.status != "answered" else "ok",
+            returned_ids=sent,
+            hidden_count=results.hidden_count,
+            duration_ms=int((time.perf_counter() - t0) * 1000),
+        )
+        return Answer(
+            query=query,
+            status=reply.status,
+            text=reply.text,
+            cited=reply.cited,
+            sources=prompt.hits,
+            model=llm.model_id,
+            hidden_count=results.hidden_count,
+            uses_stale_sources=any(prompt.hits[i - 1].freshness.is_stale for i in reply.cited),
+        )
 
     def get_document(self, user_id: str, document_id: str, channel: str = "api") -> DocumentView:
         """A whole permitted document; ``NotFoundError`` if missing or forbidden."""

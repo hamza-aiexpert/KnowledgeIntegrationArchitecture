@@ -32,6 +32,12 @@ CSS = """
 .oc-fresh { }
 .oc-badge.oc-fresh { background: #d7f2dd; color: #145a24; }
 .oc-banner { border-left: 4px solid #d98b00; padding-left: 10px; }
+.oc-answer { border: 1px solid var(--border-color-primary); border-left: 4px solid #3b6fd9;
+             border-radius: 8px; padding: 10px 12px; }
+.oc-answer-text { white-space: pre-wrap; margin: 6px 0; }
+.oc-answer-warn { color: #8a3b00; }
+.oc-answer-cites { font-size: 0.92em; margin: 4px 0; }
+.oc-answer-meta { font-size: 0.85em; opacity: 0.8; }
 """
 
 
@@ -58,7 +64,10 @@ def build_ui(client: OpenContextClient) -> gr.Blocks:
                     autofocus=True,
                 )
                 k = gr.Slider(1, 20, value=5, step=1, label="Results", scale=1)
-            search_btn = gr.Button("Search", variant="primary")
+            with gr.Row():
+                search_btn = gr.Button("Search", variant="primary")
+                answer_btn = gr.Button("Answer with LLM")
+            answer_html = gr.HTML()
             status = gr.Markdown()
             hidden = gr.Markdown()
 
@@ -95,9 +104,13 @@ def build_ui(client: OpenContextClient) -> gr.Blocks:
             audit_tbl = gr.Dataframe(headers=views.AUDIT_HEADERS, interactive=False)
             audit_btn = gr.Button("Refresh")
 
-        def do_search(user: str | None, q: str, n: float) -> tuple[str, str, list[Any], str]:
+        def do_search(user: str | None, q: str, n: float) -> tuple[str, str, str, list[Any], str]:
             v = views.run_search(client, user, q, int(n))
-            return v.status, v.hidden, v.hits, q
+            return "", v.status, v.hidden, v.hits, q
+
+        def do_answer(user: str | None, q: str, n: float) -> tuple[str, str, str, list[Any], str]:
+            v = views.run_answer(client, user, q, int(n))
+            return v.answer_html, v.status, v.hidden, v.hits, q
 
         def load_sources(user: str | None) -> tuple[list[list[Any]], str]:
             return views.sources_rows(client, user)
@@ -105,8 +118,9 @@ def build_ui(client: OpenContextClient) -> gr.Blocks:
         def load_audit(user: str | None) -> tuple[list[list[Any]], str]:
             return views.audit_rows(client, user)
 
-        search_outputs = [status, hidden, hits_state, last_query]
+        search_outputs = [answer_html, status, hidden, hits_state, last_query]
         search_btn.click(do_search, [identity, query, k], search_outputs)
+        answer_btn.click(do_answer, [identity, query, k], search_outputs)
         query.submit(do_search, [identity, query, k], search_outputs)
         sources_btn.click(load_sources, [identity], [sources_tbl, sources_status])
         audit_btn.click(load_audit, [identity], [audit_tbl, audit_status])
@@ -115,11 +129,12 @@ def build_ui(client: OpenContextClient) -> gr.Blocks:
         audit_tab.select(load_audit, [identity], [audit_tbl, audit_status])
 
         # Switching identity re-runs everything as the new user, so nothing the
-        # previous identity could see stays on screen.
+        # previous identity could see stays on screen (an answer is cleared, not
+        # regenerated, because the LLM is slow).
         def on_identity(
             user: str | None, q: str, n: float
-        ) -> tuple[str, str, list[Any], str, list[list[Any]], str, list[list[Any]], str]:
-            s = do_search(user, q, n) if q.strip() else ("", "", [], "")
+        ) -> tuple[str, str, str, list[Any], str, list[list[Any]], str, list[list[Any]], str]:
+            s = do_search(user, q, n) if q.strip() else ("", "", "", [], "")
             return (*s, *load_sources(user), *load_audit(user))
 
         identity.change(

@@ -6,7 +6,7 @@ MCP Client -> MCPServer tools -> httpx (ASGI) -> FastAPI -> ContextService -> Po
 from __future__ import annotations
 
 import json
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator
 from typing import Any
 
 import anyio
@@ -35,8 +35,7 @@ FORBIDDEN_TO_DAVE = [
 ]
 
 
-@pytest.fixture
-def server(service: ContextService, settings: Settings) -> Iterator[MCPServer]:
+def _server(service: ContextService, settings: Settings) -> MCPServer:
     app = create_app(settings, service_factory=lambda _: service)
     app.state.service = service  # ASGITransport does not run the lifespan
 
@@ -45,7 +44,17 @@ def server(service: ContextService, settings: Settings) -> Iterator[MCPServer]:
         async with httpx.AsyncClient(transport=transport, base_url="http://api") as http:
             yield AsyncOpenContextClient(http, client_name="mcp")
 
-    yield create_mcp_server(factory)
+    return create_mcp_server(factory)
+
+
+@pytest.fixture
+def server(service: ContextService, settings: Settings) -> MCPServer:
+    return _server(service, settings)
+
+
+@pytest.fixture
+def answer_server(answer_service: ContextService, settings: Settings) -> MCPServer:
+    return _server(answer_service, settings)
 
 
 def call(server: MCPServer, tool: str, args: dict[str, Any]) -> tuple[bool, Any, str]:
@@ -68,7 +77,7 @@ def test_tools_are_listed_and_require_caller(server: MCPServer) -> None:
             return {t.name: list(t.input_schema.get("required", [])) for t in tools}
 
     required = anyio.run(go)
-    assert set(required) == {"search", "get_document", "submit_feedback"}
+    assert set(required) == {"search", "answer", "get_document", "submit_feedback"}
     assert all("caller" in req for req in required.values())
 
 
@@ -144,3 +153,23 @@ def test_invalid_arguments_rejected_before_api(server: MCPServer) -> None:
         server, "submit_feedback", {"caller": "alice", "chunk_id": "c", "rating": "meh"}
     )
     assert err
+
+
+def test_answer_tool(answer_server: MCPServer) -> None:
+    err, data, _ = call(answer_server, "answer", {"caller": "carol", "question": "Project Falcon"})
+    assert not err and data["status"] == "answered" and data["cited"] == [1]
+    assert data["sources"][0]["citation"]["source_uri"].endswith("project_falcon.md")
+
+
+@pytest.mark.parametrize("canary", FORBIDDEN_TO_DAVE)
+def test_answer_tool_never_returns_forbidden_content(answer_server: MCPServer, canary: str) -> None:
+    """The echo model repeats its prompt, so the question itself appears in `text`."""
+    err, data, _ = call(answer_server, "answer", {"caller": "dave", "question": canary, "k": 20})
+    assert not err
+    assert canary not in json.dumps({k: v for k, v in data.items() if k not in ("query", "text")})
+    assert canary not in (data["text"] or "").replace(f"Question: {canary}", "")
+
+
+def test_answer_tool_unavailable_is_an_error(server: MCPServer) -> None:
+    err, _, raw = call(server, "answer", {"caller": "alice", "question": "anything"})
+    assert err and "answer unavailable" in raw and "not configured" in raw

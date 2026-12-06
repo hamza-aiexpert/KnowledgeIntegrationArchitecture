@@ -31,13 +31,13 @@ clients of the API; they contain no access logic.
 | Area | Status |
 |---|---|
 | Phase 1 slices 1–9 | Built and committed locally (9 commits, one per slice) |
-| Tests | 321 collected: 319 pass, 2 skipped (Docling tests, opt-in with `OC_RUN_ML=1`) |
+| Tests | 374 collected: 372 pass, 2 skipped (Docling tests, opt-in with `OC_RUN_ML=1`) |
 | Lint / format / types | `ruff check`, `ruff format --check`, `mypy --strict`: clean |
 | Eval (real model) | 37/37 cases, hit@5 27/27, MRR 0.948, **0 permission violations** |
 | uv (non-Docker) path | Run live: API, MCP over streamable HTTP, UI, ingest, eval |
 | Docker path | `Dockerfile` and `docker-compose.yml` written; **end-to-end run not yet verified** (D42) |
 | Git remote / CI | **No git remote is configured.** `.github/workflows/ci.yml` exists but has never run |
-| Optional LLM Answer panel | **Not built** (D43). No `LLMProvider` interface exists |
+| LLM answers (added after Phase 1) | Built (D44): local Ollama, API/MCP/UI. **Not run against a live Ollama** on this machine; tested with fake models and a mock Ollama |
 
 ## 3. Architecture
 
@@ -180,6 +180,7 @@ Identity header `X-OC-User` (required except for `/health` and
 | `GET /health` | Liveness |
 | `GET /v1/demo-users` | Demo identities for the selector |
 | `POST /v1/search` | `{query (1–1000 chars), k (1–50, default 8)}` → hits + `hidden_count` |
+| `POST /v1/answer` | `{query, k (1–20, default 6)}` → `status`, `text` with `[n]`, `cited`, numbered `sources`; 503 if the LLM is off or failing |
 | `GET /v1/documents/{id}` | Permitted passages of one document; 404 if missing or forbidden |
 | `POST /v1/feedback` | `{chunk_id, rating: up/down, comment?, query?}` → 201 |
 | `GET /v1/sources` | Sources with counts limited to documents the caller can read |
@@ -196,6 +197,7 @@ protection is always on (explicit host and origin allow-lists).
 | Tool | Arguments |
 |---|---|
 | `search` | `caller`, `query` (1–1000), `k` (1–50, default 8) |
+| `answer` | `caller`, `question` (1–1000), `k` (1–20, default 6) |
 | `get_document` | `caller`, `document_id` |
 | `submit_feedback` | `caller`, `chunk_id`, `rating` (`up`/`down`), `comment?`, `query?` |
 
@@ -208,6 +210,9 @@ API errors become generic tool errors ("not found", "invalid request",
   600 chars, HTML-escaped), a citation label and URI, modified and ingested
   dates, and a `fresh` or `STALE · N days old` badge. It shows only the
   "🔒 N results hidden by access rules" count, plus 👍/👎 with an optional comment.
+- **Answer with LLM** button: an answer card (escaped text, `[n]` markers, cited
+  sources, a stale warning, the model name); the passages it was generated from
+  are listed below as results. Switching identity clears it.
 - **Sources** tab (counts for the current identity) and **Audit** tab (the
   identity's own entries). Both reload when opened.
 - Changing the identity re-runs the search, Sources and Audit as the new user.
@@ -251,6 +256,7 @@ paths resolve against the YAML file's folder.
 | `OC_SAMPLE_READER_PASSWORD` | `seed_sample_db.py` | Password of the `oc_reader` role (default `oc-reader-dev`) |
 | `OC_ALLOWED_HOSTS` | API, UI, MCP | Extra allowed `Host` names, comma-separated, no wildcards |
 | `OC_API_URL` | `oc mcp`, `oc ui` | API base URL (default `http://127.0.0.1:8000`) |
+| `OC_LLM_PROVIDER`, `OC_LLM_BASE_URL`, `OC_LLM_MODEL` | API | Answer generation (`ollama` or `none`), Ollama URL, model |
 | `OC_TEST_DATABASE_URL` | tests | Server where tests create throwaway databases |
 | `OC_RUN_ML` | tests | `1` runs the Docling tests |
 | `GRADIO_ANALYTICS_ENABLED` | UI | `True` opts in to Gradio analytics |
@@ -338,11 +344,14 @@ Sample data:
 | 3 | Every result has source, freshness and citation in the API, MCP and UI | Met | `SearchHit` requires `citation` and `freshness`; `test_every_hit_has_source_freshness_and_citation` (API), `test_search_returns_citations_and_freshness` (MCP), `test_stale_badge_and_citation_rendered` (UI) |
 | 4 | Switching the demo identity in the UI changes results for the same query | Met | `tests/ui/test_ui.py::test_switching_identity_changes_results`; checked live (Alice: 2 hidden; Bob: *Salary Bands 2026* first) |
 | 5 | Eval runs with one command and prints a table | Met | `oc eval`; `tests/eval/test_eval.py::test_oc_eval_prints_a_table_and_sets_the_exit_code`; `docs/eval_results.md` |
-| 6 | Tests, lint and type-check pass | Met locally | 319 passed, 2 skipped; ruff and mypy clean. CI has never run (no remote). |
+| 6 | Tests, lint and type-check pass | Met locally | 372 passed, 2 skipped; ruff and mypy clean. CI has never run (no remote). |
 
 ## 11. Known limitations and gaps
 
-- **Not built:** LLM answer generation or panel, `LLMProvider`, real
+- **LLM answers:** not run against a real Ollama here, answer quality not
+  evaluated, and prompt injection from permitted documents is mitigated, not
+  prevented (D44).
+- **Not built:** real
   authentication, row-level ACLs for Postgres, incremental ingestion, any use of
   feedback in ranking, and an admin UI.
 - **No relevance cutoff.** Search always returns up to k permitted passages,
@@ -385,4 +394,4 @@ These are suggestions only; none of them is implemented.
 2. Replace the demo identity with real authentication (OIDC for API and UI, MCP authorization).
 3. Add a relevance threshold or "no good match" state, and extend the golden set with harder, larger data.
 4. Add incremental ingestion, skipping unchanged documents by content hash.
-5. Add the LLM answer panel behind an `LLMProvider` interface, fed only the caller's filtered hits.
+5. Install Ollama, pull the model, and add answer-quality cases (faithfulness, citation correctness) to the eval.

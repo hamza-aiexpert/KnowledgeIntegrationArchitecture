@@ -118,6 +118,21 @@ the API (needs the uv setup below):
 
 Then ask, for example: *"As carol, when does the Polder Foods contract end? Cite the source."*
 
+### LLM answers (local, optional)
+
+"Answer with LLM" in the UI, `POST /v1/answer` and the MCP `answer` tool write
+a short answer with `[n]` citations, using a local [Ollama](https://ollama.com)
+model and **only the passages the caller may read**. Nothing leaves the machine.
+
+```bash
+ollama pull qwen2.5:7b          # once; any chat model works (OC_LLM_MODEL)
+```
+
+An answer that cites no passage is withheld, and every answer returns the
+numbered passages it was generated from, with citations and freshness. Without
+Ollama running, answers return 503 and everything else works. Turn it off with
+`llm.provider: none` in the config.
+
 ### Call the API
 
 ```bash
@@ -138,7 +153,7 @@ the caller may not read it answers 404, exactly as if it did not exist.
 
 Needs Python 3.12, [uv](https://docs.astral.sh/uv/) and a PostgreSQL 17 server
 with pgvector. The easiest database is the compose one: `docker compose up -d db`
-(on `localhost:5433`).
+(on `127.0.0.1:5433`).
 
 ```bash
 uv sync --extra ml                                   # app + Docling + sentence-transformers
@@ -181,6 +196,7 @@ override: `OC_CONFIG`). Secrets come only from the environment:
 | `OC_EMBEDDING_PROVIDER` | `sentence-transformers` (default) or `fake` (tests/offline) |
 | `OC_ALLOWED_HOSTS` | Extra `Host` header names the services accept (default: localhost only) |
 | `OC_API_URL` | API base URL for `oc mcp` and `oc ui` |
+| `OC_LLM_PROVIDER` / `OC_LLM_BASE_URL` / `OC_LLM_MODEL` | Answer generation: `ollama` or `none`, Ollama URL, model |
 
 **Folder source.** Access comes from `_acl.yaml` files. The nearest file up the
 folder tree wins, and `files:` entries override `default:` for files in that
@@ -241,7 +257,8 @@ Known limits in Phase 1:
   exists. Turn it off with `retrieval.report_hidden_count: false`.
 - Source names and kinds are visible to every user.
 - PostgreSQL ACLs are per table, not per row (use views to split audiences).
-- There is no LLM answer generation yet: results are passages with citations.
+- LLM answers only see the caller's permitted passages, but a permitted document
+  can still try to mislead the model (prompt injection); check the citations.
 
 ---
 
@@ -249,7 +266,7 @@ Known limits in Phase 1:
 
 ```bash
 uv sync                                      # dev tools included by default
-docker compose up -d db                      # test database on localhost:5433
+docker compose up -d db                      # test database on 127.0.0.1:5433
 uv run --env-file .env pytest                # OC_TEST_DATABASE_URL from .env
 uv run ruff check . && uv run ruff format --check .
 uv run mypy

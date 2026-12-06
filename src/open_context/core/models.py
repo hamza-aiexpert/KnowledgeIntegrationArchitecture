@@ -286,3 +286,32 @@ class DemoUser(BaseModel):
     user_id: str
     display_name: str
     groups: list[str]
+
+
+# -- answers (LLM) ----------------------------------------------------------------
+
+AnswerStatus = Literal["answered", "no_answer", "uncited", "no_sources"]
+
+
+class Answer(BaseModel):
+    """A generated answer and the permitted passages it was generated from.
+
+    ``sources`` are exactly the passages the model received, numbered from 1 in
+    list order; ``[n]`` markers in ``text`` refer to them. ``text`` is set only
+    when ``status`` is ``answered``: an answer that cites no source is withheld,
+    so no generated text is ever returned without provenance.
+    """
+
+    query: str
+    status: AnswerStatus
+    """``answered``; ``no_answer`` (the passages do not answer it); ``uncited``
+    (the model cited nothing, text withheld); ``no_sources`` (nothing permitted
+    matched, the model was not called)."""
+    text: str | None = None
+    cited: list[int] = Field(default_factory=list)
+    """Source numbers (1-based) the answer cites."""
+    sources: list[SearchHit]
+    model: str
+    hidden_count: int | None = None
+    uses_stale_sources: bool = False
+    """True if any cited source is stale."""

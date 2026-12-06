@@ -13,6 +13,7 @@ import httpx
 from pydantic import TypeAdapter
 
 from open_context.core.models import (
+    Answer,
     AuditEntry,
     DemoUser,
     DocumentView,
@@ -40,6 +41,10 @@ class ApiInvalidRequestError(ApiError):
     """422: the request was rejected as invalid."""
 
 
+class ApiUnavailableError(ApiError):
+    """503: answer generation is off or the LLM failed (message is safe to show)."""
+
+
 def _raise_for(resp: httpx.Response) -> None:
     if resp.is_success:
         return
@@ -58,6 +63,8 @@ def _raise_for(resp: httpx.Response) -> None:
         raise ApiNotFoundError(detail)
     if resp.status_code == 422:
         raise ApiInvalidRequestError(detail)
+    if resp.status_code == 503:
+        raise ApiUnavailableError(detail)
     raise ApiError(f"Open Context API error ({resp.status_code})")
 
 
@@ -68,6 +75,9 @@ def _parse(adapter: TypeAdapter[M], resp: httpx.Response) -> M:
 
 _SEARCH = TypeAdapter(SearchResults)
 _DOC = TypeAdapter(DocumentView)
+_ANSWER = TypeAdapter(Answer)
+ANSWER_TIMEOUT_S = 300.0
+"""Answers wait for the LLM, which can take minutes on a CPU."""
 _RECEIPT = TypeAdapter(FeedbackReceipt)
 _SOURCES = TypeAdapter(list[SourceStatus])
 _AUDIT = TypeAdapter(list[AuditEntry])
@@ -96,6 +106,17 @@ class AsyncOpenContextClient:
         body: dict[str, Any] = {"query": query, **({"k": k} if k is not None else {})}
         r = await self._http.post("/v1/search", json=body, headers=_headers(caller, self._name))
         return _parse(_SEARCH, r)
+
+    async def answer(self, caller: str, query: str, k: int | None = None) -> Answer:
+        """POST /v1/answer."""
+        body: dict[str, Any] = {"query": query, **({"k": k} if k is not None else {})}
+        r = await self._http.post(
+            "/v1/answer",
+            json=body,
+            headers=_headers(caller, self._name),
+            timeout=ANSWER_TIMEOUT_S,
+        )
+        return _parse(_ANSWER, r)
 
     async def get_document(self, caller: str, document_id: str) -> DocumentView:
         """GET /v1/documents/{id}."""
@@ -139,6 +160,17 @@ class OpenContextClient:
         r = self._http.post("/v1/search", json=body, headers=_headers(caller, self._name))
         return _parse(_SEARCH, r)
 
+    def answer(self, caller: str, query: str, k: int | None = None) -> Answer:
+        """POST /v1/answer."""
+        body: dict[str, Any] = {"query": query, **({"k": k} if k is not None else {})}
+        r = self._http.post(
+            "/v1/answer",
+            json=body,
+            headers=_headers(caller, self._name),
+            timeout=ANSWER_TIMEOUT_S,
+        )
+        return _parse(_ANSWER, r)
+
     def get_document(self, caller: str, document_id: str) -> DocumentView:
         """GET /v1/documents/{id}."""
         r = self._http.get(
@@ -180,6 +212,7 @@ __all__ = [
     "ApiError",
     "ApiInvalidRequestError",
     "ApiNotFoundError",
+    "ApiUnavailableError",
     "AsyncOpenContextClient",
     "OpenContextClient",
 ]

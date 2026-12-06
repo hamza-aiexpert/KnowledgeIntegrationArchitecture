@@ -26,6 +26,7 @@ from open_context.api_client import (
     ApiError,
     ApiInvalidRequestError,
     ApiNotFoundError,
+    ApiUnavailableError,
     AsyncOpenContextClient,
 )
 from open_context.net import mcp_transport_security
@@ -51,6 +52,8 @@ def _tool_error(e: ApiError) -> ToolError:
         return ToolError(f"not found: {e}")
     if isinstance(e, ApiInvalidRequestError):
         return ToolError(f"invalid request: {e}")
+    if isinstance(e, ApiUnavailableError):
+        return ToolError(f"answer unavailable: {e}")
     return ToolError("Open Context API error; try again later")
 
 
@@ -79,6 +82,24 @@ def create_mcp_server(
         async with client_cm() as api:
             try:
                 return (await api.search(caller, query, k)).model_dump(mode="json")
+            except ApiError as e:
+                raise _tool_error(e) from None
+
+    @mcp.tool(
+        description="Answer a question as `caller` with the server's local LLM, using only "
+        "passages `caller` may see. Returns `status` ('answered', 'no_answer', 'uncited', "
+        "'no_sources'), `text` with [n] markers, and `sources`: the numbered passages the "
+        "model read, each with citation and freshness. Prefer `search` if you will write "
+        "the answer yourself."
+    )
+    async def answer(
+        caller: Caller,
+        question: Annotated[str, Field(min_length=1, max_length=1000)],
+        k: Annotated[int, Field(ge=1, le=20, description="Max passages to use.")] = 6,
+    ) -> dict[str, Any]:
+        async with client_cm() as api:
+            try:
+                return (await api.answer(caller, question, k)).model_dump(mode="json")
             except ApiError as e:
                 raise _tool_error(e) from None
 

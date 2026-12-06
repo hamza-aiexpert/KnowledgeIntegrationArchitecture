@@ -74,6 +74,38 @@ class RetrievalConfig(BaseModel):
     This reveals that matching restricted content exists; disable if unwanted."""
 
 
+_LLM_MODEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$")
+
+
+class LLMConfig(BaseModel):
+    """Answer generation. ``none`` disables it; ``ollama`` uses a local Ollama server.
+
+    The model only ever receives passages the caller may already read (see D44).
+    With a remote ``base_url`` those passages leave this machine.
+    """
+
+    provider: Literal["none", "ollama"] = "none"
+    base_url: str = "http://127.0.0.1:11434"
+    model: str = "qwen2.5:7b"
+    timeout_s: Annotated[float, Field(gt=0, le=900)] = 180.0
+    temperature: Annotated[float, Field(ge=0, le=2)] = 0.1
+    num_ctx: Annotated[int, Field(ge=1024)] = 8192
+    """Context window requested from Ollama (its default is often too small)."""
+    max_output_tokens: Annotated[int, Field(gt=0, le=8192)] = 600
+    max_passages: Annotated[int, Field(gt=0, le=20)] = 6
+    """Top-k permitted passages given to the model (default ``k`` for answers)."""
+    max_context_chars: Annotated[int, Field(ge=1000)] = 12000
+    """Passages are added in rank order until this many characters."""
+
+    @model_validator(mode="after")
+    def _check(self) -> LLMConfig:
+        if not re.fullmatch(r"https?://[^\s/]+(/[^\s]*)?", self.base_url):
+            raise ValueError("llm.base_url must be an http(s) URL")
+        if not _LLM_MODEL_RE.fullmatch(self.model):
+            raise ValueError(f"invalid llm.model {self.model!r}")
+        return self
+
+
 class IdentityConfig(BaseModel):
     """Demo identity directory (user -> groups). Not authentication."""
 
@@ -200,6 +232,7 @@ class Settings(BaseModel):
     freshness: FreshnessConfig = Field(default_factory=FreshnessConfig)
     retrieval: RetrievalConfig = Field(default_factory=RetrievalConfig)
     identity: IdentityConfig = Field(default_factory=IdentityConfig)
+    llm: LLMConfig = Field(default_factory=LLMConfig)
     sources: list[SourceConfig] = Field(default_factory=list)
 
     def source(self, source_id: str) -> SourceConfig:
@@ -217,6 +250,7 @@ class Settings(BaseModel):
         """A dict view that is safe to log (no credentials)."""
         data = self.model_dump(mode="json")
         data["database"]["url"] = _redact_url(self.database.url)
+        data["llm"]["base_url"] = _redact_url(self.llm.base_url)
         return data
 
 
@@ -234,7 +268,8 @@ def _resolve(base: Path, p: Path) -> Path:
 def load_settings(path: Path | None = None) -> Settings:
     """Load settings from YAML and apply environment overrides.
 
-    Env overrides: ``OC_DATABASE_URL``, ``OC_EMBEDDING_PROVIDER``.
+    Env overrides: ``OC_DATABASE_URL``, ``OC_EMBEDDING_PROVIDER``, ``OC_LLM_PROVIDER``,
+    ``OC_LLM_BASE_URL``, ``OC_LLM_MODEL``.
     """
     cfg_path = path or Path(os.environ.get("OC_CONFIG", DEFAULT_CONFIG_PATH))
     raw: dict[str, Any] = {}
@@ -257,6 +292,14 @@ def load_settings(path: Path | None = None) -> Settings:
     if provider := os.environ.get("OC_EMBEDDING_PROVIDER"):
         settings.embedding = settings.embedding.model_copy(update={"provider": provider})
         settings.embedding = EmbeddingConfig.model_validate(settings.embedding.model_dump())
+
+    llm_env = {
+        "provider": os.environ.get("OC_LLM_PROVIDER"),
+        "base_url": os.environ.get("OC_LLM_BASE_URL"),
+        "model": os.environ.get("OC_LLM_MODEL"),
+    }
+    if overrides := {k: v for k, v in llm_env.items() if v}:
+        settings.llm = LLMConfig.model_validate({**settings.llm.model_dump(), **overrides})
 
     ids = [s.id for s in settings.sources]
     if len(ids) != len(set(ids)):

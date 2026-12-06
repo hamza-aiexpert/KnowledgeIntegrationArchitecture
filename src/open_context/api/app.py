@@ -19,6 +19,7 @@ from pydantic import BaseModel, Field
 
 from open_context.core.config import Settings, load_settings
 from open_context.core.models import (
+    Answer,
     AuditEntry,
     DemoUser,
     DocumentView,
@@ -27,6 +28,7 @@ from open_context.core.models import (
     SourceStatus,
 )
 from open_context.core.service import (
+    AnswerUnavailableError,
     ContextService,
     InvalidRequestError,
     NotFoundError,
@@ -45,6 +47,13 @@ class SearchRequest(BaseModel):
 
     query: str = Field(min_length=1, max_length=1000)
     k: int | None = Field(default=None, ge=1, le=50)
+
+
+class AnswerRequest(BaseModel):
+    """Body of ``POST /v1/answer``."""
+
+    query: str = Field(min_length=1, max_length=1000)
+    k: int | None = Field(default=None, ge=1, le=20)
 
 
 class FeedbackRequest(BaseModel):
@@ -120,6 +129,10 @@ def create_app(
     async def _invalid(_: Request, exc: InvalidRequestError) -> JSONResponse:
         return JSONResponse(status_code=422, content={"detail": str(exc)})
 
+    @app.exception_handler(AnswerUnavailableError)
+    async def _answer_unavailable(_: Request, exc: AnswerUnavailableError) -> JSONResponse:
+        return JSONResponse(status_code=503, content={"detail": str(exc)})
+
     @app.exception_handler(Exception)
     async def _unexpected(_: Request, exc: Exception) -> JSONResponse:
         log.exception("unhandled error", exc_info=exc)
@@ -138,6 +151,12 @@ def create_app(
     def search(body: SearchRequest, svc: Svc, who: Who) -> SearchResults:
         """Permission-filtered hybrid search with citations and freshness."""
         return svc.search(who.user_id, body.query, body.k, channel=who.channel)
+
+    @app.post("/v1/answer", response_model=Answer)
+    def answer(body: AnswerRequest, svc: Svc, who: Who) -> Answer:
+        """An LLM answer generated only from passages the caller may read, with
+        numbered citations. 503 if answer generation is off or the LLM failed."""
+        return svc.answer(who.user_id, body.query, body.k, channel=who.channel)
 
     @app.get("/v1/documents/{document_id}", response_model=DocumentView)
     def get_document(document_id: str, svc: Svc, who: Who) -> DocumentView:
