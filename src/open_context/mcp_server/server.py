@@ -1,0 +1,142 @@
+"""Open Context MCP server (official MCP Python SDK v2, ``MCPServer``).
+
+A thin client of the Open Context HTTP API: every tool forwards the caller's
+demo identity and arguments to the API, then returns the API's response as
+structured content. Permission filtering, auditing and validation all happen in
+the core service behind the API, never here.
+
+Run:  oc mcp --transport stdio            (for local agent hosts)
+      oc mcp --transport streamable-http  (network; default http://127.0.0.1:8001/mcp)
+"""
+
+from __future__ import annotations
+
+import logging
+from collections.abc import AsyncIterator, Callable
+from contextlib import asynccontextmanager
+from typing import Annotated, Any, Literal
+
+import httpx
+from mcp.server.mcpserver import MCPServer
+from mcp.server.mcpserver.exceptions import ToolError
+from pydantic import Field
+
+from open_context.api_client import (
+    ApiAuthError,
+    ApiError,
+    ApiInvalidRequestError,
+    ApiNotFoundError,
+    AsyncOpenContextClient,
+)
+
+log = logging.getLogger(__name__)
+
+INSTRUCTIONS = """\
+Open Context gives permission-aware access to company knowledge.
+Every tool takes `caller`: the demo user id the request is made for (demo identity,
+NOT authentication). Results contain only what that user may see.
+Always cite results using `citation.label` and mention when `freshness.is_stale` is true.
+`hidden_count` says how many top results were withheld by access rules; never try to
+work around it.
+"""
+
+Caller = Annotated[str, Field(description="Demo user id to act as, e.g. 'alice'.")]
+
+
+def _tool_error(e: ApiError) -> ToolError:
+    if isinstance(e, ApiAuthError):
+        return ToolError("unknown demo user (pass a valid `caller`)")
+    if isinstance(e, ApiNotFoundError):
+        return ToolError(f"not found: {e}")
+    if isinstance(e, ApiInvalidRequestError):
+        return ToolError(f"invalid request: {e}")
+    return ToolError("Open Context API error; try again later")
+
+
+def create_mcp_server(
+    client_factory: Callable[[], AsyncIterator[AsyncOpenContextClient]],
+) -> MCPServer:
+    """Build the MCP server. ``client_factory`` yields an API client per tool call."""
+    client_cm = asynccontextmanager(client_factory)
+    mcp = MCPServer(
+        name="open-context",
+        title="Open Context",
+        version="0.1.0",
+        instructions=INSTRUCTIONS,
+    )
+
+    @mcp.tool(
+        description="Search company knowledge as `caller`. Returns permitted passages, each "
+        "with a citation (source, document, page/heading) and freshness (modified, ingested, "
+        "is_stale), plus hidden_count: how many top results access rules withheld."
+    )
+    async def search(
+        caller: Caller,
+        query: Annotated[str, Field(min_length=1, max_length=1000)],
+        k: Annotated[int, Field(ge=1, le=50, description="Max results.")] = 8,
+    ) -> dict[str, Any]:
+        async with client_cm() as api:
+            try:
+                return (await api.search(caller, query, k)).model_dump(mode="json")
+            except ApiError as e:
+                raise _tool_error(e) from None
+
+    @mcp.tool(
+        description="Fetch a whole document (all passages `caller` may see, in order) by "
+        "`document_id` from a search result. 'not found' also means 'not permitted'."
+    )
+    async def get_document(
+        caller: Caller,
+        document_id: Annotated[str, Field(min_length=1, max_length=200)],
+    ) -> dict[str, Any]:
+        async with client_cm() as api:
+            try:
+                return (await api.get_document(caller, document_id)).model_dump(mode="json")
+            except ApiError as e:
+                raise _tool_error(e) from None
+
+    @mcp.tool(
+        description="Rate a search result (by its `chunk_id`) 'up' or 'down', with an "
+        "optional comment, e.g. when a passage is wrong or outdated."
+    )
+    async def submit_feedback(
+        caller: Caller,
+        chunk_id: Annotated[str, Field(min_length=1, max_length=200)],
+        rating: Literal["up", "down"],
+        comment: Annotated[str | None, Field(max_length=2000)] = None,
+        query: Annotated[str | None, Field(max_length=1000)] = None,
+    ) -> dict[str, Any]:
+        async with client_cm() as api:
+            try:
+                receipt = await api.submit_feedback(caller, chunk_id, rating, comment, query)
+                return receipt.model_dump(mode="json")
+            except ApiError as e:
+                raise _tool_error(e) from None
+
+    return mcp
+
+
+def http_client_factory(
+    api_url: str, timeout: float = 30.0
+) -> Callable[[], AsyncIterator[AsyncOpenContextClient]]:
+    """A factory producing an API client bound to ``api_url``."""
+
+    async def factory() -> AsyncIterator[AsyncOpenContextClient]:
+        async with httpx.AsyncClient(base_url=api_url, timeout=timeout) as http:
+            yield AsyncOpenContextClient(http, client_name="mcp")
+
+    return factory
+
+
+def run(
+    api_url: str,
+    transport: Literal["stdio", "streamable-http"],
+    host: str = "127.0.0.1",
+    port: int = 8001,
+) -> None:
+    """Run the MCP server against the API at ``api_url``."""
+    server = create_mcp_server(http_client_factory(api_url))
+    if transport == "stdio":
+        server.run("stdio")
+    else:
+        server.run("streamable-http", host=host, port=port)

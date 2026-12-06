@@ -106,3 +106,13 @@ Format: **Decision**, then alternatives considered and the reason.
 ## D22. Connection pooling
 - **Decision:** `psycopg_pool.ConnectionPool` (verified psycopg-pool 3.3 API) shared by all query components through a small `Database` wrapper. Ingest and migrations keep direct connections.
 - **Reason:** the API is long-running; one pool per process is the simplest correct setup.
+
+## D23. MCP server on the official SDK v2 (`MCPServer`), as an HTTP client of the API
+- **Decision:** `mcp_server/server.py` uses `mcp` 2.3 (`from mcp.server.mcpserver import MCPServer`; `FastMCP` was renamed in v2, as checked against the installed package). Three tools: `search`, `get_document`, `submit_feedback`. Each takes a required `caller` argument and forwards it to the API as `X-OC-User` with `X-OC-Client: mcp`. Supports stdio and streamable HTTP (`/mcp`).
+- **Alternatives:** import `ContextService` in-process (fewer hops, but then MCP would be a second door with its own wiring); SDK v1 (`mcp<2`).
+- **Reason:** one door. Every MCP call goes through the same API, policy and audit path as the UI. API errors become generic tool errors: 404 stays "not found" whether missing or forbidden, and 5xx never exposes details.
+- **Known limit:** `caller` is a demo identity. Any agent can name any user, as for the UI selector. Real authentication (MCP auth or OAuth) would replace the `caller` argument in Phase 3; tools and core stay the same.
+
+## D24. One small API client module shared by MCP and UI
+- **Decision:** `api_client.py` holds an async client (MCP) and a sync client (Gradio), both parsing responses into the core's Pydantic models and mapping 401/404/422 to typed errors.
+- **Reason:** both clients stay thin, and response schemas are defined once.

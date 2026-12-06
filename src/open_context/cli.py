@@ -5,12 +5,14 @@ Commands:
   oc ingest [--source ID] ingest all (or one) configured sources
   oc search --as USER Q   permission-filtered hybrid search (for manual checks)
   oc api [--host H --port P]  run the FastAPI service
+  oc mcp [--transport stdio|streamable-http] [--api-url URL]  run the MCP server
 """
 
 from __future__ import annotations
 
 import argparse
 import logging
+import os
 import sys
 from pathlib import Path
 
@@ -104,6 +106,14 @@ def cmd_api(host: str, port: int) -> int:
 _SETTINGS: Settings | None = None
 
 
+def cmd_mcp(transport: str, api_url: str, host: str, port: int) -> int:
+    """Run the MCP server (a thin client of the API at ``api_url``)."""
+    from open_context.mcp_server.server import run
+
+    run(api_url, "stdio" if transport == "stdio" else "streamable-http", host, port)
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     """Entry point for the ``oc`` script."""
     ap = argparse.ArgumentParser(prog="oc", description="Open Context CLI")
@@ -120,7 +130,15 @@ def main(argv: list[str] | None = None) -> int:
     p_api = sub.add_parser("api", help="run the FastAPI service")
     p_api.add_argument("--host", default="127.0.0.1")
     p_api.add_argument("--port", type=int, default=8000)
+    p_mcp = sub.add_parser("mcp", help="run the MCP server")
+    p_mcp.add_argument("--transport", choices=["stdio", "streamable-http"], default="stdio")
+    p_mcp.add_argument("--api-url", default=os.environ.get("OC_API_URL", "http://127.0.0.1:8000"))
+    p_mcp.add_argument("--host", default="127.0.0.1")
+    p_mcp.add_argument("--port", type=int, default=8001)
     args = ap.parse_args(argv)
+    if args.cmd == "mcp":  # needs no database settings: it only talks to the API
+        logging.basicConfig(level=logging.WARNING, stream=sys.stderr)
+        return cmd_mcp(args.transport, args.api_url, args.host, args.port)
 
     logging.basicConfig(
         level=logging.INFO if args.verbose else logging.WARNING,
