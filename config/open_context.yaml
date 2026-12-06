@@ -18,13 +18,15 @@ identity:
   directory: ../sample_data/users.yaml
 
 # Answer generation ("Answer with LLM", POST /v1/answer, MCP `answer`).
-# The model only receives passages the caller may already read. Ollama runs
-# locally, so nothing leaves this machine. Set provider: none to turn it off.
-# Env overrides: OC_LLM_PROVIDER, OC_LLM_BASE_URL, OC_LLM_MODEL.
+# The model only receives passages the caller may already read.
+#   ollama: local server, nothing leaves this machine (default)
+#   openai: OpenAI API, key from OPENAI_API_KEY; permitted passages are sent to OpenAI
+#   none:   off
+# Env overrides: OC_LLM_PROVIDER, OC_LLM_MODEL, OC_OLLAMA_URL, OC_OPENAI_BASE_URL.
 llm:
   provider: ollama
-  base_url: http://127.0.0.1:11434
-  model: qwen2.5:7b                  # `ollama pull qwen2.5:7b`; smaller: qwen2.5:3b
+  model: qwen2.5:7b                  # `ollama pull qwen2.5:7b`; smaller: qwen2.5:1.5b
+  ollama_url: http://127.0.0.1:11434
   max_passages: 6
 
 sources:

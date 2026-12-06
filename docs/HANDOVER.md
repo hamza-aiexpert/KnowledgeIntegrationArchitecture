@@ -31,13 +31,13 @@ clients of the API; they contain no access logic.
 | Area | Status |
 |---|---|
 | Phase 1 slices 1–9 | Built and committed locally (9 commits, one per slice) |
-| Tests | 374 collected: 372 pass, 2 skipped (Docling tests, opt-in with `OC_RUN_ML=1`) |
+| Tests | 384 collected: 382 pass, 2 skipped (Docling tests, opt-in with `OC_RUN_ML=1`) |
 | Lint / format / types | `ruff check`, `ruff format --check`, `mypy --strict`: clean |
 | Eval (real model) | 37/37 cases, hit@5 27/27, MRR 0.948, **0 permission violations** |
 | uv (non-Docker) path | Run live: API, MCP over streamable HTTP, UI, ingest, eval |
 | Docker path | `Dockerfile` and `docker-compose.yml` written; **end-to-end run not yet verified** (D42) |
 | Git remote / CI | **No git remote is configured.** `.github/workflows/ci.yml` exists but has never run |
-| LLM answers (added after Phase 1) | Built (D44): local Ollama, API/MCP/UI. **Not run against a live Ollama** on this machine; tested with fake models and a mock Ollama |
+| LLM answers (added after Phase 1) | Built (D44, D46): Ollama (default) or OpenAI, via API/MCP/UI. Run live with OpenAI `gpt-4.1-mini`; **not yet run against a live Ollama** |
 
 ## 3. Architecture
 
@@ -256,7 +256,9 @@ paths resolve against the YAML file's folder.
 | `OC_SAMPLE_READER_PASSWORD` | `seed_sample_db.py` | Password of the `oc_reader` role (default `oc-reader-dev`) |
 | `OC_ALLOWED_HOSTS` | API, UI, MCP | Extra allowed `Host` names, comma-separated, no wildcards |
 | `OC_API_URL` | `oc mcp`, `oc ui` | API base URL (default `http://127.0.0.1:8000`) |
-| `OC_LLM_PROVIDER`, `OC_LLM_BASE_URL`, `OC_LLM_MODEL` | API | Answer generation (`ollama` or `none`), Ollama URL, model |
+| `OC_LLM_PROVIDER`, `OC_LLM_MODEL` | API | Answer generation (`ollama`, `openai` or `none`), model |
+| `OC_OLLAMA_URL`, `OC_OPENAI_BASE_URL` | API | Ollama server URL, OpenAI API URL |
+| `OPENAI_API_KEY` | API | OpenAI key (name set by `llm.openai_api_key_env`) |
 | `OC_TEST_DATABASE_URL` | tests | Server where tests create throwaway databases |
 | `OC_RUN_ML` | tests | `1` runs the Docling tests |
 | `GRADIO_ANALYTICS_ENABLED` | UI | `True` opts in to Gradio analytics |
@@ -344,11 +346,11 @@ Sample data:
 | 3 | Every result has source, freshness and citation in the API, MCP and UI | Met | `SearchHit` requires `citation` and `freshness`; `test_every_hit_has_source_freshness_and_citation` (API), `test_search_returns_citations_and_freshness` (MCP), `test_stale_badge_and_citation_rendered` (UI) |
 | 4 | Switching the demo identity in the UI changes results for the same query | Met | `tests/ui/test_ui.py::test_switching_identity_changes_results`; checked live (Alice: 2 hidden; Bob: *Salary Bands 2026* first) |
 | 5 | Eval runs with one command and prints a table | Met | `oc eval`; `tests/eval/test_eval.py::test_oc_eval_prints_a_table_and_sets_the_exit_code`; `docs/eval_results.md` |
-| 6 | Tests, lint and type-check pass | Met locally | 372 passed, 2 skipped; ruff and mypy clean. CI has never run (no remote). |
+| 6 | Tests, lint and type-check pass | Met locally | 382 passed, 2 skipped; ruff and mypy clean. CI has never run (no remote). |
 
 ## 11. Known limitations and gaps
 
-- **LLM answers:** not run against a real Ollama here, answer quality not
+- **LLM answers:** not yet run against a real Ollama (OpenAI was run live), answer quality not
   evaluated, and prompt injection from permitted documents is mitigated, not
   prevented (D44).
 - **Not built:** real

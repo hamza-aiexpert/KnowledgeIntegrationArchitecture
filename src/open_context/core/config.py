@@ -75,22 +75,28 @@ class RetrievalConfig(BaseModel):
 
 
 _LLM_MODEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$")
+_HTTP_URL_RE = re.compile(r"https?://[^\s/]+(/[^\s]*)?")
+_ENV_NAME_RE = re.compile(r"^[A-Z][A-Z0-9_]*$")
 
 
 class LLMConfig(BaseModel):
-    """Answer generation. ``none`` disables it; ``ollama`` uses a local Ollama server.
+    """Answer generation: ``none`` (off), ``ollama`` (local server) or ``openai``.
 
     The model only ever receives passages the caller may already read (see D44).
-    With a remote ``base_url`` those passages leave this machine.
+    With ``openai``, or an Ollama server on another machine, those passages
+    leave this machine (D46).
     """
 
-    provider: Literal["none", "ollama"] = "none"
-    base_url: str = "http://127.0.0.1:11434"
+    provider: Literal["none", "ollama", "openai"] = "none"
     model: str = "qwen2.5:7b"
+    ollama_url: str = "http://127.0.0.1:11434"
+    openai_base_url: str = "https://api.openai.com/v1"
+    openai_api_key_env: str = "OPENAI_API_KEY"
+    """Name of the environment variable holding the OpenAI key (never the key)."""
     timeout_s: Annotated[float, Field(gt=0, le=900)] = 180.0
     temperature: Annotated[float, Field(ge=0, le=2)] = 0.1
     num_ctx: Annotated[int, Field(ge=1024)] = 8192
-    """Context window requested from Ollama (its default is often too small)."""
+    """Context window requested from Ollama (its default is often too small); Ollama only."""
     max_output_tokens: Annotated[int, Field(gt=0, le=8192)] = 600
     max_passages: Annotated[int, Field(gt=0, le=20)] = 6
     """Top-k permitted passages given to the model (default ``k`` for answers)."""
@@ -99,8 +105,11 @@ class LLMConfig(BaseModel):
 
     @model_validator(mode="after")
     def _check(self) -> LLMConfig:
-        if not re.fullmatch(r"https?://[^\s/]+(/[^\s]*)?", self.base_url):
-            raise ValueError("llm.base_url must be an http(s) URL")
+        for name in ("ollama_url", "openai_base_url"):
+            if not _HTTP_URL_RE.fullmatch(getattr(self, name)):
+                raise ValueError(f"llm.{name} must be an http(s) URL")
+        if not _ENV_NAME_RE.fullmatch(self.openai_api_key_env):
+            raise ValueError("llm.openai_api_key_env must be an environment variable name")
         if not _LLM_MODEL_RE.fullmatch(self.model):
             raise ValueError(f"invalid llm.model {self.model!r}")
         return self
@@ -250,7 +259,8 @@ class Settings(BaseModel):
         """A dict view that is safe to log (no credentials)."""
         data = self.model_dump(mode="json")
         data["database"]["url"] = _redact_url(self.database.url)
-        data["llm"]["base_url"] = _redact_url(self.llm.base_url)
+        data["llm"]["ollama_url"] = _redact_url(self.llm.ollama_url)
+        data["llm"]["openai_base_url"] = _redact_url(self.llm.openai_base_url)
         return data
 
 
@@ -269,7 +279,7 @@ def load_settings(path: Path | None = None) -> Settings:
     """Load settings from YAML and apply environment overrides.
 
     Env overrides: ``OC_DATABASE_URL``, ``OC_EMBEDDING_PROVIDER``, ``OC_LLM_PROVIDER``,
-    ``OC_LLM_BASE_URL``, ``OC_LLM_MODEL``.
+    ``OC_LLM_MODEL``, ``OC_OLLAMA_URL``, ``OC_OPENAI_BASE_URL``.
     """
     cfg_path = path or Path(os.environ.get("OC_CONFIG", DEFAULT_CONFIG_PATH))
     raw: dict[str, Any] = {}
@@ -295,8 +305,9 @@ def load_settings(path: Path | None = None) -> Settings:
 
     llm_env = {
         "provider": os.environ.get("OC_LLM_PROVIDER"),
-        "base_url": os.environ.get("OC_LLM_BASE_URL"),
         "model": os.environ.get("OC_LLM_MODEL"),
+        "ollama_url": os.environ.get("OC_OLLAMA_URL"),
+        "openai_base_url": os.environ.get("OC_OPENAI_BASE_URL"),
     }
     if overrides := {k: v for k, v in llm_env.items() if v}:
         settings.llm = LLMConfig.model_validate({**settings.llm.model_dump(), **overrides})

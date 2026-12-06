@@ -134,6 +134,15 @@ numbered passages it was generated from, with citations and freshness. Without
 Ollama running, answers return 503 and everything else works. Turn it off with
 `llm.provider: none` in the config.
 
+To use OpenAI instead (for example while Ollama is not installed), put this in
+`.env`; the key is read from `OPENAI_API_KEY`. The passages the caller may read
+are then sent to OpenAI.
+
+```bash
+OC_LLM_PROVIDER=openai
+OC_LLM_MODEL=gpt-4.1-mini
+```
+
 ### Call the API
 
 ```bash
@@ -197,7 +206,9 @@ override: `OC_CONFIG`). Secrets come only from the environment:
 | `OC_EMBEDDING_PROVIDER` | `sentence-transformers` (default) or `fake` (tests/offline) |
 | `OC_ALLOWED_HOSTS` | Extra `Host` header names the services accept (default: localhost only) |
 | `OC_API_URL` | API base URL for `oc mcp` and `oc ui` |
-| `OC_LLM_PROVIDER` / `OC_LLM_BASE_URL` / `OC_LLM_MODEL` | Answer generation: `ollama` or `none`, Ollama URL, model |
+| `OC_LLM_PROVIDER` / `OC_LLM_MODEL` | Answer generation: `ollama`, `openai` or `none`; model name |
+| `OC_OLLAMA_URL` / `OC_OPENAI_BASE_URL` | Ollama server URL / OpenAI API URL |
+| `OPENAI_API_KEY` | OpenAI key (only with `OC_LLM_PROVIDER=openai`) |
 
 **Folder source.** Access comes from `_acl.yaml` files. The nearest file up the
 folder tree wins, and `files:` entries override `default:` for files in that

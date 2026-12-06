@@ -1,13 +1,14 @@
 """LLM providers for answer generation.
 
-Only a local Ollama server is supported (decision D44). The provider is a plain
-HTTP client of Ollama's ``/api/chat`` endpoint. Prompts and completions are
-never logged: they contain company content.
+``OllamaProvider`` talks to a local Ollama server (``/api/chat``, D44);
+``OpenAIProvider`` to the OpenAI Chat Completions API (D46). Both are plain HTTP
+clients. Prompts, completions and API keys are never logged.
 """
 
 from __future__ import annotations
 
 import logging
+import os
 import re
 from urllib.parse import urlsplit
 
@@ -39,12 +40,12 @@ class OllamaProvider:
 
     def __init__(self, config: LLMConfig, http: httpx.Client | None = None) -> None:
         self._cfg = config
-        self._http = http or httpx.Client(base_url=config.base_url, timeout=config.timeout_s)
-        host = urlsplit(config.base_url).hostname or ""
+        self._http = http or httpx.Client(base_url=config.ollama_url, timeout=config.timeout_s)
+        host = urlsplit(config.ollama_url).hostname or ""
         if host not in _LOOPBACK:
             log.warning(
                 "LLM server %s is not on this machine: permitted passages will be sent there",
-                _safe_url(config.base_url),
+                _safe_url(config.ollama_url),
             )
 
     @property
@@ -65,7 +66,7 @@ class OllamaProvider:
                 "num_predict": self._cfg.max_output_tokens,
             },
         }
-        where = _safe_url(self._cfg.base_url)
+        where = _safe_url(self._cfg.ollama_url)
         try:
             resp = self._http.post("/api/chat", json=payload)
         except httpx.TimeoutException:
@@ -99,11 +100,82 @@ class OllamaProvider:
         self._http.close()
 
 
+class OpenAIProvider:
+    """Chat Completions against the OpenAI API (non-streaming).
+
+    The key is read from the environment variable named by
+    ``llm.openai_api_key_env`` and only ever sent in the Authorization header.
+    """
+
+    def __init__(self, config: LLMConfig, http: httpx.Client | None = None) -> None:
+        self._cfg = config
+        self._key = os.environ.get(config.openai_api_key_env, "")
+        self._http = http or httpx.Client(
+            base_url=config.openai_base_url.rstrip("/"), timeout=config.timeout_s
+        )
+        log.warning(
+            "LLM answers use %s: permitted passages are sent to it",
+            _safe_url(config.openai_base_url),
+        )
+
+    @property
+    def model_id(self) -> str:
+        return f"openai:{self._cfg.model}"
+
+    def complete(self, system: str, user: str) -> str:
+        if not self._key:
+            raise LLMError(f"{self._cfg.openai_api_key_env} is not set on the server")
+        payload = {
+            "model": self._cfg.model,
+            "messages": [
+                {"role": "system", "content": system},
+                {"role": "user", "content": user},
+            ],
+            "temperature": self._cfg.temperature,
+            "max_completion_tokens": self._cfg.max_output_tokens,
+        }
+        try:
+            resp = self._http.post(
+                "/chat/completions",
+                json=payload,
+                headers={"Authorization": f"Bearer {self._key}"},
+            )
+        except httpx.TimeoutException:
+            raise LLMError(f"OpenAI did not answer within {self._cfg.timeout_s:g} s") from None
+        except httpx.HTTPError as e:
+            log.warning("LLM request failed: %s", type(e).__name__)
+            raise LLMError("OpenAI is not reachable from the server") from None
+        if resp.status_code == 401:
+            raise LLMError(f"OpenAI rejected the API key in {self._cfg.openai_api_key_env}")
+        if resp.status_code == 404:
+            raise LLMError(f"model '{self._cfg.model}' is not available for this OpenAI key")
+        if resp.status_code == 429:
+            raise LLMError("OpenAI rate limit or quota reached; try again later")
+        if not resp.is_success:
+            log.warning("LLM server returned HTTP %s", resp.status_code)
+            raise LLMError(f"OpenAI returned an error ({resp.status_code})")
+        try:
+            message = resp.json()["choices"][0]["message"]
+        except (ValueError, KeyError, IndexError, TypeError):
+            raise LLMError("OpenAI returned an unexpected response") from None
+        content = message.get("content") if isinstance(message, dict) else None
+        if not isinstance(content, str):
+            # A refusal (``message.refusal``) or an empty reply: nothing to cite.
+            return ""
+        return content.strip()
+
+    def close(self) -> None:
+        """Close the HTTP client."""
+        self._http.close()
+
+
 def build_llm(config: LLMConfig) -> LLMProvider | None:
     """The configured provider, or None when answer generation is disabled."""
     if config.provider == "ollama":
         return OllamaProvider(config)
+    if config.provider == "openai":
+        return OpenAIProvider(config)
     return None
 
 
-__all__ = ["LLMError", "OllamaProvider", "build_llm"]
+__all__ = ["LLMError", "OllamaProvider", "OpenAIProvider", "build_llm"]

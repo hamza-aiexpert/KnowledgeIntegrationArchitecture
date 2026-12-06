@@ -13,7 +13,7 @@ from pydantic import ValidationError
 
 from open_context.core.answer import NOT_FOUND, SYSTEM_PROMPT, build_prompt, parse_reply
 from open_context.core.config import LLMConfig, Settings, load_settings
-from open_context.core.llm import LLMError, OllamaProvider, build_llm
+from open_context.core.llm import LLMError, OllamaProvider, OpenAIProvider, build_llm
 from open_context.core.models import Citation, Freshness, Location, SearchHit
 
 
@@ -104,7 +104,7 @@ def test_not_found_mixed_with_text_and_no_citation() -> None:
 
 def provider(handler: httpx.MockTransport, **cfg: object) -> OllamaProvider:
     config = LLMConfig.model_validate({"provider": "ollama", **cfg})
-    return OllamaProvider(config, httpx.Client(transport=handler, base_url=config.base_url))
+    return OllamaProvider(config, httpx.Client(transport=handler, base_url=config.ollama_url))
 
 
 def test_ollama_request_shape_and_think_stripped() -> None:
@@ -145,7 +145,7 @@ def test_ollama_transport_errors_are_safe(exc: Exception, msg: str) -> None:
     def handle(req: httpx.Request) -> httpx.Response:
         raise exc
 
-    p = provider(httpx.MockTransport(handle), base_url="http://user:hunter2@127.0.0.1:11434")
+    p = provider(httpx.MockTransport(handle), ollama_url="http://user:hunter2@127.0.0.1:11434")
     with pytest.raises(LLMError) as err:
         p.complete("s", "PROMPT-TEXT")
     assert msg in str(err.value)
@@ -170,7 +170,7 @@ def test_ollama_bad_responses(resp: httpx.Response) -> None:
 def test_remote_server_warns_without_credentials(caplog: pytest.LogCaptureFixture) -> None:
     provider(
         httpx.MockTransport(lambda r: httpx.Response(200)),
-        base_url="https://bob:pw@llm.example.com:8443",
+        ollama_url="https://bob:pw@llm.example.com:8443",
     )
     assert "llm.example.com:8443" in caplog.text and "pw" not in caplog.text
     caplog.clear()
@@ -187,7 +187,13 @@ def test_llm_disabled_by_default() -> None:
 
 
 @pytest.mark.parametrize(
-    "bad", [{"base_url": "file:///etc/passwd"}, {"base_url": "ftp://x"}, {"model": "a b"}]
+    "bad",
+    [
+        {"ollama_url": "file:///etc/passwd"},
+        {"openai_base_url": "ftp://x"},
+        {"model": "a b"},
+        {"openai_api_key_env": "sk-not-a-name"},
+    ],
 )
 def test_llm_config_validation(bad: dict[str, str]) -> None:
     with pytest.raises(ValidationError):
@@ -197,11 +203,109 @@ def test_llm_config_validation(bad: dict[str, str]) -> None:
 def test_llm_env_overrides_and_redaction(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     cfg = tmp_path / "c.yaml"
     cfg.write_text("llm: {provider: none, model: qwen2.5:3b}\n", encoding="utf-8")
+    for var in ("OC_LLM_PROVIDER", "OC_LLM_MODEL", "OC_OLLAMA_URL", "OC_OPENAI_BASE_URL"):
+        monkeypatch.delenv(var, raising=False)  # a developer's .env must not change this test
     monkeypatch.setenv("OC_LLM_PROVIDER", "ollama")
-    monkeypatch.setenv("OC_LLM_BASE_URL", "http://u:secret@gpu-box:11434")
+    monkeypatch.setenv("OC_OLLAMA_URL", "http://u:secret@gpu-box:11434")
     s = load_settings(cfg)
     assert (s.llm.provider, s.llm.model) == ("ollama", "qwen2.5:3b")
     assert "secret" not in json.dumps(s.redacted())
-    monkeypatch.setenv("OC_LLM_PROVIDER", "openai")
+    monkeypatch.setenv("OC_LLM_PROVIDER", "gemini")
     with pytest.raises(ValidationError):
         load_settings(cfg)
+
+
+# -- OpenAI provider -------------------------------------------------------------------
+
+
+def openai_provider(
+    handler: httpx.MockTransport, monkeypatch: pytest.MonkeyPatch, key: str | None = "sk-test-123"
+) -> OpenAIProvider:
+    if key is None:
+        monkeypatch.delenv("OC_TEST_OPENAI_KEY", raising=False)
+    else:
+        monkeypatch.setenv("OC_TEST_OPENAI_KEY", key)
+    config = LLMConfig.model_validate(
+        {"provider": "openai", "model": "gpt-4.1-mini", "openai_api_key_env": "OC_TEST_OPENAI_KEY"}
+    )
+    http = httpx.Client(transport=handler, base_url=config.openai_base_url)
+    return OpenAIProvider(config, http)
+
+
+def test_openai_request_shape(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: list[httpx.Request] = []
+
+    def handle(req: httpx.Request) -> httpx.Response:
+        seen.append(req)
+        msg = {"role": "assistant", "content": " Hotels: EUR 160 [1]. "}
+        return httpx.Response(200, json={"choices": [{"message": msg}]})
+
+    p = openai_provider(httpx.MockTransport(handle), monkeypatch)
+    assert p.complete("SYS", "USER") == "Hotels: EUR 160 [1]."
+    assert p.model_id == "openai:gpt-4.1-mini"
+    req = seen[0]
+    assert str(req.url) == "https://api.openai.com/v1/chat/completions"
+    assert req.headers["Authorization"] == "Bearer sk-test-123"
+    body = json.loads(req.content)
+    assert body == {
+        "model": "gpt-4.1-mini",
+        "messages": [
+            {"role": "system", "content": "SYS"},
+            {"role": "user", "content": "USER"},
+        ],
+        "temperature": 0.1,
+        "max_completion_tokens": 600,
+    }
+
+
+def test_openai_missing_key_makes_no_request(monkeypatch: pytest.MonkeyPatch) -> None:
+    def handle(req: httpx.Request) -> httpx.Response:
+        raise AssertionError("no request without a key")
+
+    p = openai_provider(httpx.MockTransport(handle), monkeypatch, key=None)
+    with pytest.raises(LLMError, match="OC_TEST_OPENAI_KEY is not set"):
+        p.complete("s", "u")
+
+
+@pytest.mark.parametrize(
+    ("status", "msg"),
+    [
+        (401, "rejected the API key in OC_TEST_OPENAI_KEY"),
+        (404, "model 'gpt-4.1-mini' is not available"),
+        (429, "rate limit or quota"),
+        (500, "OpenAI returned an error (500)"),
+    ],
+)
+def test_openai_errors_are_safe(monkeypatch: pytest.MonkeyPatch, status: int, msg: str) -> None:
+    body = {"error": {"message": "Incorrect API key provided: sk-test-123 PROMPT-TEXT"}}
+    p = openai_provider(
+        httpx.MockTransport(lambda r: httpx.Response(status, json=body)), monkeypatch
+    )
+    with pytest.raises(LLMError) as err:
+        p.complete("s", "PROMPT-TEXT")
+    assert msg in str(err.value)
+    assert "sk-test-123" not in str(err.value) and "PROMPT-TEXT" not in str(err.value)
+
+
+def test_openai_refusal_is_an_empty_reply(monkeypatch: pytest.MonkeyPatch) -> None:
+    msg = {"role": "assistant", "content": None, "refusal": "I can't help with that."}
+    p = openai_provider(
+        httpx.MockTransport(lambda r: httpx.Response(200, json={"choices": [{"message": msg}]})),
+        monkeypatch,
+    )
+    assert p.complete("s", "u") == ""
+    assert parse_reply("", 3).status == "no_answer"
+
+
+def test_openai_key_never_logged(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    p = openai_provider(httpx.MockTransport(lambda r: httpx.Response(503)), monkeypatch)
+    with pytest.raises(LLMError):
+        p.complete("s", "PROMPT-TEXT")
+    assert "api.openai.com" in caplog.text  # the egress warning names the host
+    assert "sk-test-123" not in caplog.text and "PROMPT-TEXT" not in caplog.text
+
+
+def test_build_llm_openai() -> None:
+    assert isinstance(build_llm(LLMConfig(provider="openai")), OpenAIProvider)

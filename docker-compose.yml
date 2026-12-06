@@ -20,7 +20,7 @@ x-app: &app
     # Docker service names the services call each other by (Host-header allow-list).
     OC_ALLOWED_HOSTS: api,mcp,ui
     # Ollama on the host machine (answer generation); see config/open_context.yaml.
-    OC_LLM_BASE_URL: ${OC_LLM_BASE_URL:-http://host.docker.internal:11434}
+    OC_OLLAMA_URL: ${OC_OLLAMA_URL:-http://host.docker.internal:11434}
   extra_hosts:
     - "host.docker.internal:host-gateway"
 
