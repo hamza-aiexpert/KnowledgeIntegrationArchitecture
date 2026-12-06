@@ -38,6 +38,8 @@ CSS = """
 .oc-answer-warn { color: #8a3b00; }
 .oc-answer-cites { font-size: 0.92em; margin: 4px 0; }
 .oc-answer-meta { font-size: 0.85em; opacity: 0.8; }
+.oc-entity h4 { margin: 12px 0 4px; }
+.oc-props td { padding: 2px 12px 2px 0; }
 """
 
 
@@ -94,6 +96,26 @@ def build_ui(client: OpenContextClient) -> gr.Blocks:
                     up.click(lambda c, _v=_vote: _v(c, "up"), inputs=[comment], outputs=[note])
                     down.click(lambda c, _v=_vote: _v(c, "down"), inputs=[comment], outputs=[note])
 
+        with gr.Tab("Knowledge graph"):
+            gr.Markdown(
+                "Entities and relations built from the ontology. You see an entity only if "
+                "you may read every source it was built from."
+            )
+            with gr.Row():
+                graph_query = gr.Textbox(
+                    label="Find an entity", placeholder="e.g. Kestrel, Polder, C-2026", scale=5
+                )
+                graph_btn = gr.Button("Find", variant="primary", scale=1)
+            graph_status = gr.Markdown()
+            graph_hidden = gr.Markdown()
+            entity_dd = gr.Dropdown(
+                label="Entity (related entities are added after you open one)",
+                choices=[],
+                value=None,
+            )
+            entity_html = gr.HTML()
+            entity_choices = gr.State([])
+
         with gr.Tab("Sources") as sources_tab:
             sources_status = gr.Markdown()
             sources_tbl = gr.Dataframe(headers=views.SOURCE_HEADERS, interactive=False)
@@ -112,6 +134,18 @@ def build_ui(client: OpenContextClient) -> gr.Blocks:
             v = views.run_answer(client, user, q, int(n))
             return v.answer_html, v.status, v.hidden, v.hits, q
 
+        def find_entities(user: str | None, q: str) -> tuple[str, str, Any, str, list[Any]]:
+            v = views.run_entity_search(client, user, q)
+            return v.status, v.hidden, gr.update(choices=v.choices, value=None), "", v.choices
+
+        def show_entity(
+            user: str | None, entity_id: str | None, choices: list[Any]
+        ) -> tuple[str, Any, list[Any]]:
+            html, related = views.run_entity(client, user, entity_id)
+            known = [tuple(c) for c in choices]
+            merged = known + [c for c in related if c not in known]
+            return html, gr.update(choices=merged, value=entity_id), merged
+
         def load_sources(user: str | None) -> tuple[list[list[Any]], str]:
             return views.sources_rows(client, user)
 
@@ -122,6 +156,15 @@ def build_ui(client: OpenContextClient) -> gr.Blocks:
         search_btn.click(do_search, [identity, query, k], search_outputs)
         answer_btn.click(do_answer, [identity, query, k], search_outputs)
         query.submit(do_search, [identity, query, k], search_outputs)
+        graph_outputs = [graph_status, graph_hidden, entity_dd, entity_html, entity_choices]
+        graph_btn.click(find_entities, [identity, graph_query], graph_outputs)
+        graph_query.submit(find_entities, [identity, graph_query], graph_outputs)
+        # .input fires only on a user's pick, so updating the choices cannot loop.
+        entity_dd.input(
+            show_entity,
+            [identity, entity_dd, entity_choices],
+            [entity_html, entity_dd, entity_choices],
+        )
         sources_btn.click(load_sources, [identity], [sources_tbl, sources_status])
         audit_btn.click(load_audit, [identity], [audit_tbl, audit_status])
         # Opening a tab always shows current data for the selected identity.
@@ -131,16 +174,26 @@ def build_ui(client: OpenContextClient) -> gr.Blocks:
         # Switching identity re-runs everything as the new user, so nothing the
         # previous identity could see stays on screen (an answer is cleared, not
         # regenerated, because the LLM is slow).
-        def on_identity(
-            user: str | None, q: str, n: float
-        ) -> tuple[str, str, str, list[Any], str, list[list[Any]], str, list[list[Any]], str]:
+        def on_identity(user: str | None, q: str, n: float, gq: str) -> tuple[Any, ...]:
             s = do_search(user, q, n) if q.strip() else ("", "", "", [], "")
-            return (*s, *load_sources(user), *load_audit(user))
+            g = (
+                find_entities(user, gq)
+                if gq.strip()
+                else ("", "", gr.update(choices=[], value=None), "", [])
+            )
+            return (*s, *g, *load_sources(user), *load_audit(user))
 
         identity.change(
             on_identity,
-            [identity, query, k],
-            [*search_outputs, sources_tbl, sources_status, audit_tbl, audit_status],
+            [identity, query, k, graph_query],
+            [
+                *search_outputs,
+                *graph_outputs,
+                sources_tbl,
+                sources_status,
+                audit_tbl,
+                audit_status,
+            ],
         )
 
         def init() -> Any:

@@ -5,7 +5,7 @@ document. Everything below describes code that exists in this repository. Where
 something was not built or not verified, it says so.
 
 Related documents: [README.md](../README.md) (setup and usage),
-[decisions.md](decisions.md) (43 design decisions, D1–D43),
+[decisions.md](decisions.md) (49 design decisions, D1–D49),
 [eval_results.md](eval_results.md) (latest eval run).
 
 ---
@@ -31,12 +31,13 @@ clients of the API; they contain no access logic.
 | Area | Status |
 |---|---|
 | Phase 1 slices 1–9 | Built and committed locally (9 commits, one per slice) |
-| Tests | 384 collected: 382 pass, 2 skipped (Docling tests, opt-in with `OC_RUN_ML=1`) |
+| Tests | 436 collected: 434 pass, 2 skipped (Docling tests, opt-in with `OC_RUN_ML=1`) |
 | Lint / format / types | `ruff check`, `ruff format --check`, `mypy --strict`: clean |
 | Eval (real model) | 37/37 cases, hit@5 27/27, MRR 0.948, **0 permission violations** |
 | uv (non-Docker) path | Run live: API, MCP over streamable HTTP, UI, ingest, eval |
 | Docker path | `Dockerfile` and `docker-compose.yml` written; **end-to-end run not yet verified** (D42) |
 | Git remote / CI | **No git remote is configured.** `.github/workflows/ci.yml` exists but has never run |
+| Ontology and knowledge graph (added after Phase 1) | Built (D47–D49): YAML ontology, graph built at ingest, permission-filtered API/MCP/UI. Run live on the sample data (14 entities, 7 relations, 10 mentions, 0 issues) |
 | LLM answers (added after Phase 1) | Built (D44, D46): Ollama (default) or OpenAI, via API/MCP/UI. Run live with OpenAI `gpt-4.1-mini`; **not yet run against a live Ollama** |
 
 ## 3. Architecture
@@ -99,9 +100,12 @@ src/open_context/
     parsers/             text, docling, registry
     embeddings/          sentence-transformers, fake
     ingest/              chunker, pipeline
+    ontology.py          ontology model, validation against the source config
+    graph/               graph builder and permission-aware reader
     retrieval/           hybrid search, document reader, source status
-    store/               db pool, PgStore, SQL migrations 001, 002
-config/open_context.yaml   the one config file
+    store/               db pool, PgStore, SQL migrations 001–003
+config/open_context.yaml   the main config file
+config/ontology.yaml       entity types, relations and table mappings
 sample_data/               users.yaml, docs/ (+ _acl.yaml), postgres/seed.sql, modified_dates.yaml
 eval/golden.yaml           37 golden cases
 scripts/                   prepare_sample_data.py, seed_sample_db.py, warm_models.py
@@ -185,6 +189,9 @@ Identity header `X-OC-User` (required except for `/health` and
 | `POST /v1/feedback` | `{chunk_id, rating: up/down, comment?, query?}` → 201 |
 | `GET /v1/sources` | Sources with counts limited to documents the caller can read |
 | `GET /v1/audit?limit=` | The caller's own audit entries (1–200, default 50) |
+| `POST /v1/entities/search` | `{query (1–1000), type?, k (1–50, default 10)}` → visible entities + `hidden_count` |
+| `GET /v1/entities/{id}` | Entity with properties, sources, relations, mentions (with citations), hidden counts; 404 if missing or forbidden |
+| `GET /v1/graph/schema` | Types and relations the caller can see at least one instance of |
 
 Errors: 401 (missing or unknown user), 404, 422, 500 with only
 `"internal error"` (no details). Unexpected `Host` header: 400.
@@ -200,6 +207,9 @@ protection is always on (explicit host and origin allow-lists).
 | `answer` | `caller`, `question` (1–1000), `k` (1–20, default 6) |
 | `get_document` | `caller`, `document_id` |
 | `submit_feedback` | `caller`, `chunk_id`, `rating` (`up`/`down`), `comment?`, `query?` |
+| `graph_schema` | `caller` |
+| `find_entities` | `caller`, `query`, `type?`, `k` (default 10) |
+| `get_entity` | `caller`, `entity_id` |
 
 API errors become generic tool errors ("not found", "invalid request",
 "unknown demo user", "Open Context API error").
@@ -213,6 +223,9 @@ API errors become generic tool errors ("not found", "invalid request",
 - **Answer with LLM** button: an answer card (escaped text, `[n]` markers, cited
   sources, a stale warning, the model name); the passages it was generated from
   are listed below as results. Switching identity clears it.
+- **Knowledge graph** tab: find entities by name, pick one to see its
+  properties, the documents it was built from, its relations (pick a related
+  entity to follow it) and the passages that mention it, plus hidden counts.
 - **Sources** tab (counts for the current identity) and **Audit** tab (the
   identity's own entries). Both reload when opened.
 - Changing the identity re-runs the search, Sources and Audit as the new user.
@@ -224,7 +237,8 @@ API errors become generic tool errors ("not found", "invalid request",
 | Command | Options |
 |---|---|
 | `oc init-db` | Create or migrate the schema |
-| `oc ingest` | `--source ID` |
+| `oc ingest` | `--source ID`; rebuilds the graph afterwards if an ontology is configured |
+| `oc graph build` | Rebuild the knowledge graph from the index; prints counts and skipped rows |
 | `oc search --as USER QUERY` | `-k` |
 | `oc eval` | `--golden`, `-k`, `--json FILE`, `--min-hit-rate X`; exit 1 on any violation or error |
 | `oc api` | `--host`, `--port` |
@@ -277,6 +291,9 @@ PostgreSQL 17 with pgvector (`pgvector/pgvector:pg17`). Migrations live in
   `embedding vector(384)`, generated `tsv`. Indexes: HNSW (cosine), GIN on
   `tsv`, GIN on `acl`.
 - `audit_log` and `feedback`.
+- `graph_entities`, `graph_relations`, `graph_mentions` (migration 003), and
+  the SQL function `oc_docs_visible` (D48). Row documents' `metadata` now
+  also holds the rendered column values the graph is built from.
 
 The model id and dimension are pinned in the store. Pointing it at a different
 model raises `SchemaMismatchError`.
@@ -324,6 +341,7 @@ Sample data:
   - ACL-change re-ingest tests.
   - A recorded-traffic test proving the UI process never *receives* hidden
     content from the API.
+  - Graph leak suite (D48).
   - Eval violation checks.
 - **Mutation checks:** I ran them by hand during development, removing ACL
   filters or widening ACLs, and the suites failed (see D17 and the slice 7
@@ -346,7 +364,7 @@ Sample data:
 | 3 | Every result has source, freshness and citation in the API, MCP and UI | Met | `SearchHit` requires `citation` and `freshness`; `test_every_hit_has_source_freshness_and_citation` (API), `test_search_returns_citations_and_freshness` (MCP), `test_stale_badge_and_citation_rendered` (UI) |
 | 4 | Switching the demo identity in the UI changes results for the same query | Met | `tests/ui/test_ui.py::test_switching_identity_changes_results`; checked live (Alice: 2 hidden; Bob: *Salary Bands 2026* first) |
 | 5 | Eval runs with one command and prints a table | Met | `oc eval`; `tests/eval/test_eval.py::test_oc_eval_prints_a_table_and_sets_the_exit_code`; `docs/eval_results.md` |
-| 6 | Tests, lint and type-check pass | Met locally | 382 passed, 2 skipped; ruff and mypy clean. CI has never run (no remote). |
+| 6 | Tests, lint and type-check pass | Met locally | 434 passed, 2 skipped; ruff and mypy clean. CI has never run (no remote). |
 
 ## 11. Known limitations and gaps
 
@@ -363,6 +381,10 @@ Sample data:
 - **Ranking:** MRR 0.948 on the golden set. Two cases place the right
   document 3rd and 4th (`atlas-rollback`, `robot-upload-interval`). With 35
   sample documents, hit@5 is saturated and says little.
+- **Knowledge graph:** only Postgres tables can be mapped; mentions are exact
+  label/alias matches; no inference; not covered by the eval; rebuilt in full.
+  Databases ingested before this change need `oc ingest` again (the graph
+  build reports rows without stored values).
 - **Full re-ingest:** every run re-parses and re-embeds everything, so cost
   grows with corpus size.
 - **Full-text search** uses the `english` configuration only. OCR is disabled,

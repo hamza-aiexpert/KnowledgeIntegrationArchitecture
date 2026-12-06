@@ -77,7 +77,15 @@ def test_tools_are_listed_and_require_caller(server: MCPServer) -> None:
             return {t.name: list(t.input_schema.get("required", [])) for t in tools}
 
     required = anyio.run(go)
-    assert set(required) == {"search", "answer", "get_document", "submit_feedback"}
+    assert set(required) == {
+        "search",
+        "answer",
+        "get_document",
+        "submit_feedback",
+        "graph_schema",
+        "find_entities",
+        "get_entity",
+    }
     assert all("caller" in req for req in required.values())
 
 
@@ -173,3 +181,12 @@ def test_answer_tool_never_returns_forbidden_content(answer_server: MCPServer, c
 def test_answer_tool_unavailable_is_an_error(server: MCPServer) -> None:
     err, _, raw = call(server, "answer", {"caller": "alice", "question": "anything"})
     assert err and "answer unavailable" in raw and "not configured" in raw
+
+
+def test_graph_tools_without_an_ontology_return_nothing(server: MCPServer) -> None:
+    err, data, _ = call(server, "find_entities", {"caller": "carol", "query": "Kestrel"})
+    assert not err and data["entities"] == [] and not data["hidden_count"]
+    err, data, _ = call(server, "graph_schema", {"caller": "carol"})
+    assert not err and data == {"types": [], "relations": []}
+    err, _, msg = call(server, "get_entity", {"caller": "carol", "entity_id": "Product:KES-K2"})
+    assert err and "not found" in msg

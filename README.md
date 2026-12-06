@@ -90,7 +90,8 @@ table have no access rules at all, so nobody can see them.
 
 ### Connect an agent over MCP
 
-The server exposes three tools: `search`, `get_document` and `submit_feedback`.
+The server exposes `search`, `answer`, `get_document`, `submit_feedback`, and
+the knowledge-graph tools `graph_schema`, `find_entities` and `get_entity`.
 Each takes `caller`, the demo user to act as. Results carry `citation`
 (source, document, page or heading, table row) and `freshness`
 (modified, ingested, `is_stale`).
@@ -118,6 +119,28 @@ the API (needs the uv setup below):
 ```
 
 Then ask, for example: *"As carol, when does the Polder Foods contract end? Cite the source."*
+
+### Knowledge graph (ontology)
+
+`config/ontology.yaml` defines entity types (Product, Customer, Person,
+Contract) with typed properties, the relations between them, and how rows of
+the `ops-db` tables become entities. `oc ingest` builds the graph after
+ingesting; `oc graph build` rebuilds it alone and lists rows it skipped (for
+example a value outside an enum).
+
+Access follows the documents: an entity or relation is shown only if the caller
+may read **every** document it was built from, and a mention only if the caller
+may read that passage. Dave sees products but no customers; Alice sees
+customers but no contracts; Carol sees everything. Every entity lists its
+source documents with freshness, and every mention has a citation.
+
+In the UI, open **Knowledge graph**, search for `Polder` and pick the entity.
+Over the API:
+
+```bash
+curl -s http://localhost:8000/v1/entities/search -H "X-OC-User: carol"   -H "Content-Type: application/json" -d '{"query": "Polder"}'
+curl -s http://localhost:8000/v1/entities/Customer:3 -H "X-OC-User: carol"
+```
 
 ### LLM answers (local, optional)
 
@@ -154,7 +177,8 @@ curl -s http://localhost:8000/v1/search \
 (In Windows PowerShell use `curl.exe` and escape the inner quotes, or use
 `Invoke-RestMethod`.) Endpoints: `POST /v1/search`, `GET /v1/documents/{id}`,
 `POST /v1/feedback`, `GET /v1/sources`, `GET /v1/audit`, `GET /v1/demo-users`,
-`GET /health`. Without a valid `X-OC-User` the API answers 401. For a document
+`POST /v1/answer`, `POST /v1/entities/search`, `GET /v1/entities/{id}`,
+`GET /v1/graph/schema`, `GET /health`. Without a valid `X-OC-User` the API answers 401. For a document
 the caller may not read it answers 404, exactly as if it did not exist.
 
 ---
@@ -278,6 +302,8 @@ source fails, the run stops and the previous data stays as it was.
 - **Default deny** everywhere: a missing or empty ACL means nobody.
 - **Every result has provenance**: source, URI, citation label, the source
   modified time, the ingested time and the stale flag.
+- **Knowledge graph items are visible only if every source document is**
+  (filtered in SQL; a deleted document hides what it produced).
 - **Every call that reaches the core service is audited**, including denials
   and errors. If the audit write fails, the call fails. Requests the API rejects
   before the service (missing identity header, invalid body) and the

@@ -2,7 +2,8 @@
 
 Commands:
   oc init-db              create/migrate the store schema
-  oc ingest [--source ID] ingest all (or one) configured sources
+  oc ingest [--source ID] ingest all (or one) configured sources, then rebuild the graph
+  oc graph build          rebuild the knowledge graph from the index
   oc search --as USER Q   permission-filtered hybrid search (for manual checks)
   oc eval [--golden F] [-k N] [--json F]  run the golden eval and print a table
   oc api [--host H --port P]  run the FastAPI service
@@ -77,7 +78,32 @@ def cmd_ingest(settings: Settings, only: str | None) -> int:
         for err in report.errors:
             print(f"  ERROR {err}", file=sys.stderr)
         rc = rc or (1 if report.errors else 0)
+    if settings.graph.ontology is not None:
+        rc = cmd_graph_build(settings) or rc
     return rc
+
+
+def cmd_graph_build(settings: Settings) -> int:
+    """Rebuild the knowledge graph from what is in the index."""
+    from open_context.core.graph.builder import GraphBuilder
+    from open_context.core.ontology import OntologyError, load_ontology
+
+    if settings.graph.ontology is None:
+        print("graph: no ontology configured (graph.ontology)", file=sys.stderr)
+        return 1
+    try:
+        ontology = load_ontology(settings.graph.ontology, settings)
+    except OntologyError as e:
+        print(f"graph: {e}", file=sys.stderr)
+        return 1
+    report = GraphBuilder(settings.database.url, ontology).build()
+    print(
+        f"graph: entities={report.entities} relations={report.relations} "
+        f"mentions={report.mentions} issues={len(report.issues)}"
+    )
+    for issue in report.issues:
+        print(f"  ISSUE {issue}", file=sys.stderr)
+    return 0
 
 
 def cmd_search(settings: Settings, user: str, query: str, k: int) -> int:
@@ -185,6 +211,8 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("init-db", help="create or migrate the store schema")
     p_ing = sub.add_parser("ingest", help="ingest configured sources")
     p_ing.add_argument("--source", default=None, help="only this source id")
+    p_g = sub.add_parser("graph", help="knowledge graph commands")
+    p_g.add_argument("graph_cmd", choices=["build"], help="build: rebuild from the index")
     p_s = sub.add_parser("search", help="search as a demo user")
     p_s.add_argument("--as", dest="user", required=True, help="demo user id")
     p_s.add_argument("-k", type=int, default=5)
@@ -229,6 +257,8 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_search(settings, args.user, args.query, args.k)
     if args.cmd == "api":
         return cmd_api(args.host, args.port)
+    if args.cmd == "graph":
+        return cmd_graph_build(settings)
     if args.cmd == "eval":
         return cmd_eval(settings, args.golden, args.k, args.json_out, args.min_hit_rate)
     return cmd_ingest(settings, args.source)

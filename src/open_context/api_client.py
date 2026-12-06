@@ -17,7 +17,10 @@ from open_context.core.models import (
     AuditEntry,
     DemoUser,
     DocumentView,
+    EntitySearchResults,
+    EntityView,
     FeedbackReceipt,
+    GraphSchema,
     SearchResults,
     SourceStatus,
 )
@@ -82,6 +85,18 @@ _RECEIPT = TypeAdapter(FeedbackReceipt)
 _SOURCES = TypeAdapter(list[SourceStatus])
 _AUDIT = TypeAdapter(list[AuditEntry])
 _USERS = TypeAdapter(list[DemoUser])
+_ENTITIES = TypeAdapter(EntitySearchResults)
+_ENTITY = TypeAdapter(EntityView)
+_SCHEMA = TypeAdapter(GraphSchema)
+
+
+def _entity_body(query: str, type_name: str | None, k: int | None) -> dict[str, Any]:
+    body: dict[str, Any] = {"query": query}
+    if type_name:
+        body["type"] = type_name
+    if k is not None:
+        body["k"] = k
+    return body
 
 
 def _headers(caller: str, client_name: str) -> dict[str, str]:
@@ -142,6 +157,29 @@ class AsyncOpenContextClient:
         )
         return _parse(_RECEIPT, r)
 
+    async def find_entities(
+        self, caller: str, query: str, type_name: str | None = None, k: int | None = None
+    ) -> EntitySearchResults:
+        """POST /v1/entities/search."""
+        r = await self._http.post(
+            "/v1/entities/search",
+            json=_entity_body(query, type_name, k),
+            headers=_headers(caller, self._name),
+        )
+        return _parse(_ENTITIES, r)
+
+    async def get_entity(self, caller: str, entity_id: str) -> EntityView:
+        """GET /v1/entities/{id}."""
+        r = await self._http.get(
+            f"/v1/entities/{quote(entity_id, safe='')}", headers=_headers(caller, self._name)
+        )
+        return _parse(_ENTITY, r)
+
+    async def graph_schema(self, caller: str) -> GraphSchema:
+        """GET /v1/graph/schema."""
+        r = await self._http.get("/v1/graph/schema", headers=_headers(caller, self._name))
+        return _parse(_SCHEMA, r)
+
 
 class OpenContextClient:
     """Synchronous client (used by the Gradio UI)."""
@@ -194,6 +232,30 @@ class OpenContextClient:
             headers=_headers(caller, self._name),
         )
         return _parse(_RECEIPT, r)
+
+    def find_entities(
+        self, caller: str, query: str, type_name: str | None = None, k: int | None = None
+    ) -> EntitySearchResults:
+        """POST /v1/entities/search."""
+        r = self._http.post(
+            "/v1/entities/search",
+            json=_entity_body(query, type_name, k),
+            headers=_headers(caller, self._name),
+        )
+        return _parse(_ENTITIES, r)
+
+    def get_entity(self, caller: str, entity_id: str) -> EntityView:
+        """GET /v1/entities/{id}."""
+        r = self._http.get(
+            f"/v1/entities/{quote(entity_id, safe='')}", headers=_headers(caller, self._name)
+        )
+        return _parse(_ENTITY, r)
+
+    def graph_schema(self, caller: str) -> GraphSchema:
+        """GET /v1/graph/schema."""
+        return _parse(
+            _SCHEMA, self._http.get("/v1/graph/schema", headers=_headers(caller, self._name))
+        )
 
     def sources(self, caller: str) -> list[SourceStatus]:
         """GET /v1/sources."""

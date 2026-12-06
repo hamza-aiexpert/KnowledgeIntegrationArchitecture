@@ -247,7 +247,17 @@ class PostgresConnector:
                             location=Location(table=table.name, row_key=key),
                         )
                     ],
-                    metadata={"table": table.name, "row_key": key},
+                    # The rendered values of the selected columns only (the same
+                    # values as the text); the knowledge graph is built from them.
+                    metadata={
+                        "table": table.name,
+                        "row_key": key,
+                        "values": {
+                            c: v
+                            for c in table.selected_columns
+                            if (v := render_value(row[c])) is not None
+                        },
+                    },
                 )
 
     def iter_documents(self) -> Iterator[RawDocument]:

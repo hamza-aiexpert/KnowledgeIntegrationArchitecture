@@ -13,7 +13,7 @@ from html import escape
 from typing import Any, Literal
 
 from open_context.api_client import ApiError, OpenContextClient
-from open_context.core.models import Answer, SearchHit
+from open_context.core.models import Answer, EntityView, GraphSource, SearchHit
 
 DEMO_BANNER = (
     "**Demo identity, not real authentication.** Pick a demo user to see what that "
@@ -241,3 +241,107 @@ def audit_rows(
         for e in entries
     ]
     return rows, f"Showing the {len(rows)} most recent entries for `{escape(user)}` only."
+
+
+# -- knowledge graph ----------------------------------------------------------------
+
+
+@dataclass
+class EntitySearchView:
+    """What the Knowledge graph tab shows after a search."""
+
+    status: str
+    hidden: str
+    choices: list[tuple[str, str]]
+    """(label, entity id) pairs for the entity selector."""
+
+
+def _entity_choice(type_name: str, label: str, entity_id: str) -> tuple[str, str]:
+    return (f"{label} ({type_name})", entity_id)
+
+
+def run_entity_search(client: OpenContextClient, user: str | None, query: str) -> EntitySearchView:
+    """Find entities as ``user``; errors become a status message."""
+    if not user:
+        return EntitySearchView("Select a demo identity first.", "", [])
+    if not query.strip():
+        return EntitySearchView("Type part of a name, e.g. Kestrel or Polder.", "", [])
+    try:
+        res = client.find_entities(user, query, k=50)
+    except ApiError as e:
+        return EntitySearchView(f"⚠️ {e}", "", [])
+    choices = [_entity_choice(e.type, e.label, e.id) for e in res.entities]
+    status = (
+        f"{len(choices)} entit{'y' if len(choices) == 1 else 'ies'} for user `{escape(user)}`"
+        + (": pick one below." if choices else ".")
+    )
+    hidden = ""
+    if res.hidden_count:
+        noun = "entity" if res.hidden_count == 1 else "entities"
+        hidden = f"🔒 {res.hidden_count} {noun} hidden by access rules"
+    return EntitySearchView(status, hidden, choices)
+
+
+def _source_line(src: GraphSource) -> str:
+    f = src.freshness
+    badge = (
+        f' <span class="oc-badge oc-stale">STALE · {f.age_days} days old</span>'
+        if f.is_stale
+        else ""
+    )
+    return (
+        f"<li>📄 {escape(src.title)} <code>{escape(src.source_uri)}</code>"
+        f" · modified {f.source_modified_at:%Y-%m-%d}{badge}</li>"
+    )
+
+
+def render_entity(view: EntityView) -> str:
+    """One entity as escaped HTML: properties, sources, relations, mentions."""
+    props = "".join(
+        f"<tr><td>{escape(k)}</td><td>{escape(str(v))}</td></tr>"
+        for k, v in sorted(view.properties.items())
+    )
+    aliases = f" · also known as {escape(', '.join(view.aliases))}" if view.aliases else ""
+    rels = "".join(
+        f"<li>{'→' if r.direction == 'out' else '←'} <b>{escape(r.predicate)}</b>: "
+        f"{escape(r.entity.label)} ({escape(r.entity.type)}) <code>{escape(r.entity.id)}</code>"
+        f" <span class='oc-fresh'>from {escape(', '.join(s.title for s in r.sources))}</span></li>"
+        for r in view.relations
+    )
+    ments = "".join(
+        f"<li><div class='oc-snippet'>{escape(m.excerpt)}</div>"
+        f"<div class='oc-cite'>📄 {escape(m.citation.label)}</div></li>"
+        for m in view.mentions
+    )
+
+    def hidden(n: int | None, noun: str) -> str:
+        return f"<p>🔒 {n} {noun}{'' if n == 1 else 's'} hidden by access rules</p>" if n else ""
+
+    return (
+        f'<div class="oc-entity"><h3>{escape(view.label)}</h3>'
+        f"<div class='oc-fresh'>{escape(view.type)} · <code>{escape(view.id)}</code>{aliases}</div>"
+        + (f"<table class='oc-props'>{props}</table>" if props else "")
+        + "<h4>Built from</h4><ul>"
+        + "".join(_source_line(src) for src in view.sources)
+        + "</ul><h4>Relations</h4>"
+        + (f"<ul>{rels}</ul>" if rels else "<p>None visible.</p>")
+        + hidden(view.hidden_relations, "relation")
+        + "<h4>Mentioned in</h4>"
+        + (f"<ul>{ments}</ul>" if ments else "<p>No visible passage mentions it.</p>")
+        + hidden(view.hidden_mentions, "mention")
+        + "</div>"
+    )
+
+
+def run_entity(
+    client: OpenContextClient, user: str | None, entity_id: str | None
+) -> tuple[str, list[tuple[str, str]]]:
+    """(entity HTML, related entities as selector choices) for ``user``."""
+    if not user or not entity_id:
+        return "", []
+    try:
+        view = client.get_entity(user, entity_id)
+    except ApiError as e:
+        return f"<p>⚠️ {escape(str(e))}</p>", []
+    related = [_entity_choice(r.entity.type, r.entity.label, r.entity.id) for r in view.relations]
+    return render_entity(view), related

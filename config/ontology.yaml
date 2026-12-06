@@ -1,0 +1,90 @@
+# Open Context ontology for the Halcyon Robotics sample data.
+#
+#   types:      entity types and their typed properties
+#   relations:  allowed links between types (domain -> range) and their cardinality
+#   mappings:   how rows of an ingested table become entities and relations
+#   mentions:   which entity types are linked to the passages that name them
+#
+# The graph is built from what is already in the index (`oc ingest` rebuilds it),
+# so it never contains a column that the source config does not list.
+# Access: an entity or relation is visible only to callers who may read EVERY
+# document it was built from; a mention also needs the mentioning passage.
+
+types:
+  Product:
+    description: Something Halcyon Robotics sells (robot, accessory or software).
+    properties:
+      sku: {datatype: string, required: true}
+      category: {datatype: string, enum: [robot, accessory, software]}
+      list_price_eur: {datatype: number}
+      status: {datatype: string, enum: [active, discontinued, preview]}
+  Customer:
+    description: A customer account.
+    properties:
+      industry: {datatype: string}
+      region: {datatype: string}
+      tier: {datatype: string, enum: [standard, gold, platinum]}
+  Person:
+    description: A person named in a source (not a login identity).
+  Contract:
+    description: A signed customer contract.
+    properties:
+      annual_value_eur: {datatype: number, required: true}
+      start_date: {datatype: date, required: true}
+      end_date: {datatype: date, required: true}
+      renewal_terms: {datatype: string}
+
+relations:
+  account_manager:
+    description: The person who manages the customer account.
+    domain: Customer
+    range: Person
+    cardinality: one
+  contract_with:
+    description: The customer that signed the contract.
+    domain: Contract
+    range: Customer
+    cardinality: one
+
+mappings:
+  - source: ops-db
+    table: catalog.products
+    entity:
+      type: Product
+      key: "{sku}"
+      label: "{name}"
+      aliases: ["{sku}"]
+      properties: {sku: sku, category: category, list_price_eur: list_price_eur, status: status}
+
+  - source: ops-db
+    table: sales.customers
+    entity:
+      type: Customer
+      key: "{id}"
+      label: "{name}"
+      properties: {industry: industry, region: region, tier: tier}
+    relations:
+      - predicate: account_manager
+        # Creates (or merges into) a Person entity named in this row.
+        target: {type: Person, key: "{account_manager}", label: "{account_manager}"}
+
+  - source: ops-db
+    table: sales.contract_summary
+    entity:
+      type: Contract
+      key: "{contract_id}"
+      label: "Contract {contract_id}"
+      aliases: ["{contract_id}"]
+      properties:
+        annual_value_eur: annual_value_eur
+        start_date: start_date
+        end_date: end_date
+        renewal_terms: renewal_terms
+    relations:
+      - predicate: contract_with
+        # Links to an existing Customer whose label equals this value.
+        target: {type: Customer, match_label: "{customer_name}"}
+
+mentions:
+  types: [Product, Customer]
+  min_label_chars: 4

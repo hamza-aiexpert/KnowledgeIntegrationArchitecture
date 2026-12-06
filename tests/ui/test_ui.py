@@ -19,7 +19,18 @@ from open_context.api.app import create_app
 from open_context.api_client import OpenContextClient
 from open_context.core.config import Settings
 from open_context.core.ingest.pipeline import document_id
-from open_context.core.models import Answer, Citation, Freshness, Location, SearchHit
+from open_context.core.models import (
+    Answer,
+    Citation,
+    EntityMention,
+    EntityRelation,
+    EntitySummary,
+    EntityView,
+    Freshness,
+    GraphSource,
+    Location,
+    SearchHit,
+)
 from open_context.core.service import ContextService
 from open_context.ui import views
 from open_context.ui.app import build_ui
@@ -297,3 +308,50 @@ def test_render_answer_escapes_and_withholds() -> None:
     assert '&lt;script&gt;x&lt;/script&gt; yes <sup class="oc-ref">[1]</sup>' in html
     withheld = views.render_answer(ans.model_copy(update={"status": "uncited", "text": None}))
     assert "cited no source" in withheld and "script" not in withheld
+
+
+def test_render_entity_escapes_every_field() -> None:
+    bad = "<script>x</script>"
+    when = datetime(2026, 1, 1, tzinfo=UTC)
+    fresh = Freshness(
+        source_modified_at=when, ingested_at=when, age_days=0, stale_after_days=30, is_stale=False
+    )
+    src = GraphSource(
+        document_id="d1", title=bad, source_id="s", source_uri="pg://x", freshness=fresh
+    )
+    loc = Location()
+    view = EntityView(
+        id="Customer:1",
+        type="Customer",
+        label=bad,
+        aliases=[bad],
+        properties={bad: bad},
+        sources=[src],
+        relations=[
+            EntityRelation(
+                predicate=bad,
+                direction="out",
+                entity=EntitySummary(id="Person:x", type="Person", label=bad),
+                sources=[src],
+            )
+        ],
+        mentions=[
+            EntityMention(
+                chunk_id="c1",
+                excerpt=bad,
+                citation=Citation(
+                    source_id="s",
+                    source_uri="pg://x",
+                    document_id="d1",
+                    document_title=bad,
+                    location=loc,
+                    label=bad,
+                ),
+            )
+        ],
+        hidden_relations=None,
+        hidden_mentions=2,
+    )
+    out = views.render_entity(view)
+    assert "<script>" not in out and escape(bad) in out
+    assert "2 mentions hidden" in out and "relations hidden" not in out

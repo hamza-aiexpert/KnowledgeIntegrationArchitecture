@@ -315,3 +315,111 @@ class Answer(BaseModel):
     hidden_count: int | None = None
     uses_stale_sources: bool = False
     """True if any cited source is stale."""
+
+
+# -- knowledge graph --------------------------------------------------------------
+
+PropertyValue = str | int | float | bool
+
+
+class GraphSource(BaseModel):
+    """A document a graph item was built from (provenance)."""
+
+    document_id: str
+    title: str
+    source_id: str
+    source_uri: str
+    freshness: Freshness
+
+
+class EntitySummary(BaseModel):
+    """An entity the caller may see, without details."""
+
+    id: str
+    type: str
+    label: str
+
+
+class EntitySearchResults(BaseModel):
+    """Entities whose label or alias contains the query."""
+
+    query: str
+    type: str | None = None
+    entities: list[EntitySummary]
+    hidden_count: int | None = None
+    """Matching entities the caller may not see. Only a number; None when
+    ``retrieval.report_hidden_count`` is off."""
+
+
+class EntityRelation(BaseModel):
+    """One visible relation of an entity, in either direction."""
+
+    predicate: str
+    direction: Literal["out", "in"]
+    """``out``: this entity is the subject; ``in``: it is the object."""
+    entity: EntitySummary
+    sources: list[GraphSource]
+
+
+class EntityMention(BaseModel):
+    """A permitted passage that names the entity."""
+
+    chunk_id: str
+    excerpt: str
+    citation: Citation
+
+
+class EntityView(BaseModel):
+    """An entity as one caller may see it.
+
+    It is returned only if the caller may read every document it was built from.
+    Relations and mentions are filtered the same way; hidden ones are only counted.
+    """
+
+    id: str
+    type: str
+    label: str
+    aliases: list[str]
+    properties: dict[str, PropertyValue]
+    sources: list[GraphSource]
+    relations: list[EntityRelation]
+    mentions: list[EntityMention]
+    hidden_relations: int | None = None
+    hidden_mentions: int | None = None
+    """Counts only; None when ``retrieval.report_hidden_count`` is off."""
+
+
+class GraphTypeInfo(BaseModel):
+    """An entity type the caller can see at least one entity of."""
+
+    name: str
+    description: str
+    properties: list[str]
+    visible_entities: int
+
+
+class GraphRelationInfo(BaseModel):
+    """A relation the caller can see at least one instance of."""
+
+    name: str
+    description: str
+    domain: str
+    range: str
+    cardinality: str
+
+
+class GraphSchema(BaseModel):
+    """The part of the ontology the caller has visible data for."""
+
+    types: list[GraphTypeInfo]
+    relations: list[GraphRelationInfo]
+
+
+class GraphBuildReport(BaseModel):
+    """Result of one graph build."""
+
+    entities: int = 0
+    relations: int = 0
+    mentions: int = 0
+    issues: list[str] = Field(default_factory=list)
+    """Rows or links skipped because they break the ontology."""

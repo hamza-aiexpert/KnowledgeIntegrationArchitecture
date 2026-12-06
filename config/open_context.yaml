@@ -29,6 +29,11 @@ llm:
   ollama_url: http://127.0.0.1:11434
   max_passages: 6
 
+# Knowledge graph: entities and relations built from ingested rows, following the
+# ontology file. `oc ingest` rebuilds it; `oc graph build` rebuilds it alone.
+graph:
+  ontology: ontology.yaml
+
 sources:
   - id: company-docs
     kind: folder

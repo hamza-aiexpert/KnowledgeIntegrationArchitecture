@@ -40,6 +40,9 @@ NOT authentication). Results contain only what that user may see.
 Always cite results using `citation.label` and mention when `freshness.is_stale` is true.
 `hidden_count` says how many top results were withheld by access rules; never try to
 work around it.
+For questions about how things relate (which customer a contract is with, who manages
+an account, which documents mention a product), use the knowledge-graph tools:
+`graph_schema`, then `find_entities`, then `get_entity` (follow relations by entity id).
 """
 
 Caller = Annotated[str, Field(description="Demo user id to act as, e.g. 'alice'.")]
@@ -100,6 +103,53 @@ def create_mcp_server(
         async with client_cm() as api:
             try:
                 return (await api.answer(caller, question, k)).model_dump(mode="json")
+            except ApiError as e:
+                raise _tool_error(e) from None
+
+    @mcp.tool(
+        description="List the knowledge-graph entity types (with property names) and "
+        "relations that `caller` can see at least one instance of."
+    )
+    async def graph_schema(caller: Caller) -> dict[str, Any]:
+        async with client_cm() as api:
+            try:
+                return (await api.graph_schema(caller)).model_dump(mode="json")
+            except ApiError as e:
+                raise _tool_error(e) from None
+
+    @mcp.tool(
+        description="Find knowledge-graph entities (e.g. products, customers, contracts) "
+        "whose name or alias contains `query`, optionally of one `type`. Returns entity ids "
+        "for `get_entity`, plus hidden_count: matches `caller` may not see."
+    )
+    async def find_entities(
+        caller: Caller,
+        query: Annotated[str, Field(min_length=1, max_length=1000)],
+        type: Annotated[
+            str | None, Field(default=None, description="Entity type, e.g. 'Customer'.")
+        ] = None,
+        k: Annotated[int, Field(ge=1, le=50, description="Max entities.")] = 10,
+    ) -> dict[str, Any]:
+        async with client_cm() as api:
+            try:
+                return (await api.find_entities(caller, query, type, k)).model_dump(mode="json")
+            except ApiError as e:
+                raise _tool_error(e) from None
+
+    @mcp.tool(
+        description="Get one knowledge-graph entity by id: typed properties, the source "
+        "documents it was built from (with freshness), its relations to other entities "
+        "(follow them with get_entity) and passages that mention it (with citations). "
+        "'not found' also means 'not permitted'; hidden_relations/hidden_mentions are counts "
+        "of items withheld by access rules."
+    )
+    async def get_entity(
+        caller: Caller,
+        entity_id: Annotated[str, Field(min_length=1, max_length=200)],
+    ) -> dict[str, Any]:
+        async with client_cm() as api:
+            try:
+                return (await api.get_entity(caller, entity_id)).model_dump(mode="json")
             except ApiError as e:
                 raise _tool_error(e) from None
 

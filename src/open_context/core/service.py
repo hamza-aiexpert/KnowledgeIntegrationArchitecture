@@ -21,6 +21,7 @@ from open_context.core.audit import AuditLog
 from open_context.core.config import Settings
 from open_context.core.embeddings import build_embedder
 from open_context.core.feedback import FeedbackStore, FeedbackTargetNotFoundError
+from open_context.core.graph.reader import PgGraphReader
 from open_context.core.identity import IdentityDirectory, UnknownUserError
 from open_context.core.interfaces import AccessPolicy, DocumentReader, LLMProvider, Retriever
 from open_context.core.llm import LLMError, build_llm
@@ -29,11 +30,17 @@ from open_context.core.models import (
     AuditEntry,
     DemoUser,
     DocumentView,
+    EntitySearchResults,
+    EntityView,
     FeedbackReceipt,
+    GraphRelationInfo,
+    GraphSchema,
+    GraphTypeInfo,
     Identity,
     SearchResults,
     SourceStatus,
 )
+from open_context.core.ontology import Ontology, load_ontology
 from open_context.core.policy import PrincipalOverlapPolicy
 from open_context.core.retrieval.documents import PgDocumentReader
 from open_context.core.retrieval.hybrid import HybridRetriever
@@ -46,6 +53,9 @@ T = TypeVar("T")
 _CHANNEL_RE = re.compile(r"^[a-z][a-z0-9-]{0,19}$")
 MAX_QUERY_CHARS = 1000
 MAX_AUDIT_LIMIT = 200
+MAX_ENTITY_K = 50
+DEFAULT_ENTITY_K = 10
+_ENTITY_ID_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]{0,63}:[A-Za-z0-9_.-]{1,120}$")
 
 
 class InvalidRequestError(ValueError):
@@ -88,6 +98,8 @@ class ContextService:
         audit: AuditLog,
         feedback: FeedbackStore,
         llm: LLMProvider | None = None,
+        graph: PgGraphReader | None = None,
+        ontology: Ontology | None = None,
         on_close: Callable[[], None] = lambda: None,
     ) -> None:
         self._settings = settings
@@ -99,6 +111,8 @@ class ContextService:
         self._audit = audit
         self._feedback = feedback
         self._llm = llm
+        self._graph = graph
+        self._ontology = ontology
         self._on_close = on_close
 
     @classmethod
@@ -109,6 +123,9 @@ class ContextService:
         """
         db = Database(settings.database.url)
         llm = llm or build_llm(settings.llm)
+        ontology = (
+            load_ontology(settings.graph.ontology, settings) if settings.graph.ontology else None
+        )
 
         def close() -> None:
             db.close()
@@ -125,6 +142,8 @@ class ContextService:
             audit=AuditLog(db),
             feedback=FeedbackStore(db),
             llm=llm,
+            graph=PgGraphReader(db, report_hidden=settings.retrieval.report_hidden_count),
+            ontology=ontology,
             on_close=close,
         )
 
@@ -348,6 +367,145 @@ class ContextService:
             raise InvalidRequestError(str(e)) from None
         self._audit.record(**base, status="ok", returned_ids=[str(receipt.feedback_id)])  # type: ignore[arg-type]
         return receipt
+
+    # -- knowledge graph ----------------------------------------------------------------
+
+    def find_entities(
+        self,
+        user_id: str,
+        query: str,
+        type_name: str | None = None,
+        k: int | None = None,
+        channel: str = "api",
+    ) -> EntitySearchResults:
+        """Visible graph entities whose label or alias contains ``query``, audited."""
+        channel = _channel(channel)
+        query = (query or "").strip()
+        identity = self._resolve(user_id, "find_entities", channel, query=query[:MAX_QUERY_CHARS])
+        principals = self._policy.principals_for(identity)
+        base = {
+            "user_id": identity.user_id,
+            "principals": principals,
+            "action": "find_entities",
+            "channel": channel,
+            "query": query[:MAX_QUERY_CHARS],
+            "target_id": (type_name or "")[:64] or None,
+        }
+        k = DEFAULT_ENTITY_K if k is None else k
+        if not query or len(query) > MAX_QUERY_CHARS or not 1 <= k <= MAX_ENTITY_K:
+            self._audit.record(**base, status="invalid")  # type: ignore[arg-type]
+            raise InvalidRequestError(
+                f"query must be 1-{MAX_QUERY_CHARS} characters and k 1-{MAX_ENTITY_K}"
+            )
+        if self._graph is None:
+            results = EntitySearchResults(query=query, type=type_name, entities=[])
+            ms = 0
+        else:
+            graph = self._graph
+            try:
+                results, ms = self._timed(
+                    lambda: graph.find_entities(query, principals, k, type_name or None)
+                )
+            except Exception:
+                log.exception("find_entities failed")
+                self._audit.record(**base, status="error")  # type: ignore[arg-type]
+                raise
+        self._audit.record(
+            **base,  # type: ignore[arg-type]
+            status="ok",
+            returned_ids=[e.id for e in results.entities],
+            hidden_count=results.hidden_count,
+            duration_ms=ms,
+        )
+        return results
+
+    def get_entity(self, user_id: str, entity_id: str, channel: str = "api") -> EntityView:
+        """A visible entity with its visible relations and mentions; else ``NotFoundError``."""
+        channel = _channel(channel)
+        identity = self._resolve(user_id, "get_entity", channel, target_id=entity_id[:200])
+        principals = self._policy.principals_for(identity)
+        base = {
+            "user_id": identity.user_id,
+            "principals": principals,
+            "action": "get_entity",
+            "channel": channel,
+            "target_id": entity_id[:200],
+        }
+        view: EntityView | None = None
+        ms = 0
+        if _ENTITY_ID_RE.fullmatch(entity_id) and self._graph is not None:
+            graph = self._graph
+            try:
+                view, ms = self._timed(lambda: graph.get_entity(entity_id, principals))
+            except Exception:
+                log.exception("get_entity failed")
+                self._audit.record(**base, status="error")  # type: ignore[arg-type]
+                raise
+        returned: list[str] = []
+        if view is not None:
+            returned = [
+                view.id,
+                *(s.document_id for s in view.sources),
+                *(r.entity.id for r in view.relations),
+                *(m.chunk_id for m in view.mentions),
+            ]
+        self._audit.record(
+            **base,  # type: ignore[arg-type]
+            status="ok" if view else "not_found",
+            returned_ids=returned,
+            hidden_count=(
+                (view.hidden_relations or 0) + (view.hidden_mentions or 0)
+                if view and view.hidden_relations is not None
+                else None
+            ),
+            duration_ms=ms,
+        )
+        if view is None:
+            raise NotFoundError("entity not found")
+        return view
+
+    def graph_schema(self, user_id: str, channel: str = "api") -> GraphSchema:
+        """Entity types and relations the caller can see at least one instance of."""
+        channel = _channel(channel)
+        identity = self._resolve(user_id, "graph_schema", channel)
+        principals = self._policy.principals_for(identity)
+        types: dict[str, int] = {}
+        preds: dict[str, int] = {}
+        if self._graph is not None and self._ontology is not None:
+            types, preds = self._graph.visible_counts(principals)
+        onto = self._ontology
+        schema = GraphSchema(
+            types=[
+                GraphTypeInfo(
+                    name=name,
+                    description=tdef.description,
+                    properties=list(tdef.properties),
+                    visible_entities=types[name],
+                )
+                for name, tdef in (onto.types.items() if onto else [])
+                if types.get(name)
+            ],
+            relations=[
+                GraphRelationInfo(
+                    name=name,
+                    description=rdef.description,
+                    domain=rdef.domain,
+                    range=rdef.range,
+                    cardinality=rdef.cardinality,
+                )
+                for name, rdef in (onto.relations.items() if onto else [])
+                if preds.get(name)
+            ],
+        )
+        self._audit.record(
+            user_id=identity.user_id,
+            principals=principals,
+            action="graph_schema",
+            channel=channel,
+            status="ok",
+            returned_ids=[t.name for t in schema.types] + [r.name for r in schema.relations],
+        )
+        return schema
 
     def list_sources(self, user_id: str, channel: str = "api") -> list[SourceStatus]:
         """Sources with counts restricted to documents the caller may read."""

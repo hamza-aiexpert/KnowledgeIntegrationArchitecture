@@ -4,7 +4,7 @@ This document answers five research questions about Open Context. Section 6
 lists the open-source tools used at each step. Each answer
 separates two things:
 
-- **Built:** what the project does today (Phase 1 plus LLM answers, decisions D1–D46).
+- **Built:** what the project does today (Phase 1 plus LLM answers and the ontology/knowledge graph, decisions D1–D49).
 - **Proposed:** a design for what could come next. Nothing marked "proposed" exists in the code.
 
 The project's quality bar applies to every proposal: permissions are checked
@@ -79,10 +79,10 @@ The four pieces have different roles:
 
 | Piece | Role | How it relates to Open Context |
 |---|---|---|
-| **Ontology graph** | The schema: which entity types and relations may exist (`Contract —belongs_to→ Customer`) | Not built. It would define what the knowledge graph is allowed to contain. |
-| **Knowledge graph** | The instances: "Contract C-2026-001 belongs to Polder Foods" | Not built. It would be filled from tables (exact) and from documents (extracted). |
+| **Ontology graph** | The schema: which entity types and relations may exist (`Contract —belongs_to→ Customer`) | **Built (D47):** `config/ontology.yaml` defines types with typed properties and enums, relations with domain, range and cardinality, and how tables map onto them. It is checked against the source config at load time. |
+| **Knowledge graph** | The instances: "Contract C-2026-001 belongs to Polder Foods" | **Built (D47, D48)** from tables (exact) plus label/alias mentions in passages. Extraction from free text is not built. |
 | **LLM Wiki** | Pages an LLM writes and keeps up to date by compiling raw sources into Markdown (Karpathy's pattern: ingest, query, lint) | Not built. It would hold summaries, one page per entity. |
-| **MCP** | The protocol agents use to call tools | **Built:** `search`, `answer`, `get_document`, `submit_feedback` |
+| **MCP** | The protocol agents use to call tools | **Built:** `search`, `answer`, `get_document`, `submit_feedback`, `graph_schema`, `find_entities`, `get_entity` |
 
 ### Proposed connection design
 
@@ -97,6 +97,11 @@ The four pieces have different roles:
                                                          │
                          MCP tools: search · answer · get_entity · neighbors · wiki_page
 ```
+
+**Status:** steps 1 and 2 are built for structured rows (tables `graph_entities`,
+`graph_relations`, `graph_mentions` in Postgres, rebuilt at ingest) together
+with the `get_entity` and `find_entities` tools from step 4. Text extraction,
+`neighbors` and the LLM Wiki are still proposals.
 
 1. **The ontology comes first.** A small YAML or OWL/SHACL schema lists the entity types, their properties and the allowed relations. Structured tables map onto it directly (table → type, foreign key → relation). Text extraction is checked against it, so the LLM cannot invent new relation types.
 2. **The knowledge graph sits beside chunks.** It is built from rows (exact) and from extraction over chunks (probabilistic, with a confidence score). Every node and edge stores the chunk ids it came from. It can live in Postgres too (an `entities` table and an `edges` table, or Apache AGE), which keeps one store and one transaction model.
@@ -115,8 +120,10 @@ Example: a wiki page for Polder Foods built from the customer row (all-staff)
 and the contract row (finance, executives) is visible only to finance and
 executives. Engineering would see a separate page built only from what
 engineering may read, or no page. Without this rule, a graph or wiki leaks by
-summarising. The existing permission test suite (canary strings in every
-derived item) should cover these new tools before they ship.
+summarising. The graph implements this rule (`oc_docs_visible` in SQL, D48)
+and `tests/permissions/test_graph_leaks.py` checks it, including canary
+strings and an entity built from sources with different ACLs. A wiki would
+need the same tests before it ships.
 
 ---
 
@@ -127,11 +134,12 @@ derived item) should cover these new tools before they ship.
 - **One gateway:** every agent request goes MCP → API → `ContextService`. There is one permission check, one audit row and one provenance format, whatever the client.
 - **Hybrid retrieval in one SQL statement:** HNSW vector search and Postgres full-text search, fused with reciprocal rank fusion (k = 60, 50 candidates). The ACL is checked inside the query, and `hnsw.iterative_scan = strict_order` keeps filtered results from coming up short.
 - **Agent-friendly results:** each hit returns text plus source, location, modified and ingested dates, and a STALE flag. The `answer` tool returns cited text and the cited passages, or a clear status (`no_answer`, `uncited`, `no_sources`).
+- **Knowledge graph tools:** `find_entities`, `get_entity` and `graph_schema` give agents typed entities, relations with their sources, and cited mentions, filtered by the same intersection rule.
 - **Hidden count:** agents learn that "3 results were hidden", but never which ones, so they can tell the user to ask someone with access.
 
 ### Proposed
 
-- **A tool per kind of question:** `search` for details, graph tools for relationships ("which contracts end this year for customers in region X"), wiki pages for overviews, and a safe structured query tool (parameterised and read-only, over allow-listed views) for counts and aggregates.
+- **A tool per kind of question:** `search` for details, graph traversal (`neighbors`, multi-hop) for relationships ("which contracts end this year for customers in region X"), wiki pages for overviews, and a safe structured query tool (parameterised and read-only, over allow-listed views) for counts and aggregates.
 - **Tool descriptions that guide the agent:** state in each MCP tool description what the tool is good for, so the agent picks the cheapest tool that can answer.
 - **Relevance cutoff:** return "no good match" instead of filling the list with weak hits (a known gap in the handover).
 - **Real identity:** OIDC for the API and UI, and MCP authorization. Today the identity is a demo selector, which is safe only because everything is bound to 127.0.0.1.
@@ -210,6 +218,7 @@ Versions and the dependency list are in `pyproject.toml`.
 | **Vector index** | pgvector | `vector(384)` column, HNSW index, cosine distance, iterative scan | PostgreSQL License |
 | **Retrieval** | SQL in PostgreSQL | Vector + full-text search, RRF fusion and the ACL check in one statement | — |
 | **Validation and models** | Pydantic v2 | Config, requests, responses and typed results | MIT |
+| **Ontology and knowledge graph** | Own code (`core/ontology.py`, `core/graph/`) + PyYAML + PostgreSQL tables | YAML ontology checked with Pydantic; graph stored in Postgres and filtered in SQL | — |
 | **HTTP API** | FastAPI + Uvicorn | `/v1/search`, `/v1/answer`, documents, feedback, audit | MIT / BSD-3 |
 | **Agent access** | MCP Python SDK | MCP server over stdio or streamable HTTP | MIT |
 | **HTTP client** | httpx | The MCP server and UI call the API | BSD-3 |
@@ -234,7 +243,7 @@ project, so each would need its own evaluation and license check before use.
 
 | Step | Open-source options | Why |
 |---|---|---|
-| **Ontology** | Protégé (editor), RDFLib, pySHACL, LinkML | Define entity types and relations; check extracted facts against SHACL shapes |
+| **Ontology (richer than the YAML one)** | Protégé (editor), RDFLib, pySHACL, LinkML | Define entity types and relations; check extracted facts against SHACL shapes |
 | **Knowledge graph store** | Apache AGE (graph extension for PostgreSQL), Neo4j Community, OmniGraph | AGE keeps one database and one transaction model; Neo4j has the largest ecosystem; OmniGraph adds branches and merges |
 | **Entity and relation extraction** | spaCy, GLiNER, Microsoft GraphRAG, LightRAG | Rules and small models for cheap extraction; LLM-based graph building where needed |
 | **GraphRAG platforms (reference designs)** | TrustGraph, RAGFlow | Compare our design with complete open-source systems |
@@ -256,7 +265,7 @@ Open Context already integrates structured and unstructured data into one
 permission-aware, provenance-carrying index, and makes it available to agents
 through MCP. The research points to three extensions:
 
-1. An ontology-checked knowledge graph built mainly from structured keys.
+1. An ontology-checked knowledge graph built mainly from structured keys (first version built: D47–D49).
 2. A compiled LLM Wiki for overviews.
 3. A retrieval cascade with safe caching to cut cost.
 

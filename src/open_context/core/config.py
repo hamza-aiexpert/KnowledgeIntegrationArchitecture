@@ -121,6 +121,13 @@ class IdentityConfig(BaseModel):
     directory: Path = Path("users.yaml")
 
 
+class GraphConfig(BaseModel):
+    """Knowledge graph built from ingested rows (see ``core/ontology.py``)."""
+
+    ontology: Path | None = None
+    """Ontology file. None: no graph (the graph tools return nothing)."""
+
+
 class FolderSourceConfig(BaseModel):
     """A local folder of documents. ACLs come from ``_acl.yaml`` manifests."""
 
@@ -242,6 +249,7 @@ class Settings(BaseModel):
     retrieval: RetrievalConfig = Field(default_factory=RetrievalConfig)
     identity: IdentityConfig = Field(default_factory=IdentityConfig)
     llm: LLMConfig = Field(default_factory=LLMConfig)
+    graph: GraphConfig = Field(default_factory=GraphConfig)
     sources: list[SourceConfig] = Field(default_factory=list)
 
     def source(self, source_id: str) -> SourceConfig:
@@ -293,6 +301,8 @@ def load_settings(path: Path | None = None) -> Settings:
     base = cfg_path.resolve().parent
 
     settings.identity.directory = _resolve(base, settings.identity.directory)
+    if settings.graph.ontology is not None:
+        settings.graph.ontology = _resolve(base, settings.graph.ontology)
     for s in settings.sources:
         if isinstance(s, FolderSourceConfig):
             s.path = _resolve(base, s.path)

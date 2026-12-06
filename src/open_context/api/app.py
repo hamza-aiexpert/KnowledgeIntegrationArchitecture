@@ -23,7 +23,10 @@ from open_context.core.models import (
     AuditEntry,
     DemoUser,
     DocumentView,
+    EntitySearchResults,
+    EntityView,
     FeedbackReceipt,
+    GraphSchema,
     SearchResults,
     SourceStatus,
 )
@@ -54,6 +57,14 @@ class AnswerRequest(BaseModel):
 
     query: str = Field(min_length=1, max_length=1000)
     k: int | None = Field(default=None, ge=1, le=20)
+
+
+class EntitySearchRequest(BaseModel):
+    """Body of ``POST /v1/entities/search``."""
+
+    query: str = Field(min_length=1, max_length=1000)
+    type: str | None = Field(default=None, pattern=r"^[A-Za-z][A-Za-z0-9_]{0,63}$")
+    k: int | None = Field(default=None, ge=1, le=50)
 
 
 class FeedbackRequest(BaseModel):
@@ -174,6 +185,23 @@ def create_app(
             body.query,
             channel=who.channel,
         )
+
+    @app.post("/v1/entities/search", response_model=EntitySearchResults)
+    def find_entities(body: EntitySearchRequest, svc: Svc, who: Who) -> EntitySearchResults:
+        """Knowledge-graph entities whose label or alias contains the query; only those
+        the caller may see (all their source documents readable), plus a hidden count."""
+        return svc.find_entities(who.user_id, body.query, body.type, body.k, channel=who.channel)
+
+    @app.get("/v1/entities/{entity_id}", response_model=EntityView)
+    def get_entity(entity_id: str, svc: Svc, who: Who) -> EntityView:
+        """An entity with its properties, sources, relations and mentions, filtered for
+        the caller; 404 if it does not exist or the caller may not see it."""
+        return svc.get_entity(who.user_id, entity_id, channel=who.channel)
+
+    @app.get("/v1/graph/schema", response_model=GraphSchema)
+    def graph_schema(svc: Svc, who: Who) -> GraphSchema:
+        """Entity types and relations the caller can see at least one instance of."""
+        return svc.graph_schema(who.user_id, channel=who.channel)
 
     @app.get("/v1/sources", response_model=list[SourceStatus])
     def sources(svc: Svc, who: Who) -> list[SourceStatus]:
