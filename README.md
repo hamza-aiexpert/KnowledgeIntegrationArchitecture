@@ -203,7 +203,30 @@ Run the services, each in its own terminal:
 uv run --env-file .env oc api                                  # http://127.0.0.1:8000
 uv run oc mcp --transport streamable-http                      # http://127.0.0.1:8001/mcp
 uv run oc ui                                                   # http://127.0.0.1:7860
+uv run --env-file .env oc watch                                # re-ingest on changes
 ```
+
+### Keeping the index up to date (`oc watch`)
+
+`oc watch` checks every source every 30 seconds (`--interval`) and re-ingests a
+source when something in it changed: a new, edited, renamed or deleted file, an
+edited `_acl.yaml`, a new or changed row in a configured table, or a change to
+that source in `config/open_context.yaml`. The knowledge graph is rebuilt after
+each re-ingest, and also when `config/ontology.yaml` changes.
+
+- A change is ingested once it has been the same for two checks, so a file that
+  is still being copied is not read half-written (up to about a minute).
+- It uses the same code as `oc ingest`, so the same rules hold: a file no
+  `_acl.yaml` covers is visible to nobody, and a broken `_acl.yaml` aborts the
+  run without changing anything. A broken source is retried only after it
+  changes again.
+- `oc watch --once` checks once, ingests what changed and exits.
+- The logs name sources and counts only, never content.
+
+Limits: a changed source is re-ingested in full (every file is parsed and
+embedded again), and checking a database source reads its configured tables on
+every check. The API reads the ontology at start-up, so after editing entity
+types restart it to see the new type descriptions in `/v1/graph/schema`.
 
 ### One-click launcher (Windows)
 
@@ -211,9 +234,9 @@ uv run oc ui                                                   # http://127.0.0.
 
 - It starts Docker Desktop and the `db` container if they are not running.
 - On an empty store it prepares the sample data and ingests it. On later runs it only checks the schema.
-- It starts the API, the MCP server and the UI, and opens the UI in the browser.
-- To stop, press Enter or close the window: the three services stop with it. The database container keeps running.
-- Each service writes its output to `logs/api.log`, `logs/mcp.log` and `logs/ui.log`.
+- It starts the API, the MCP server, the UI and `oc watch`, and opens the UI in the browser. New or changed files and rows are ingested automatically while it runs.
+- To stop, press Enter or close the window: the services stop with it. The database container keeps running.
+- Each service writes its output to `logs/api.log`, `logs/mcp.log`, `logs/ui.log` and `logs/watch.log`.
 
 It needs `uv` on `PATH`, Docker Desktop and a `.env` file. Keep the exe in the
 project folder, or in any folder below it. Build it with:

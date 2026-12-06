@@ -4,6 +4,7 @@ Commands:
   oc init-db              create/migrate the store schema
   oc ingest [--source ID] ingest all (or one) configured sources, then rebuild the graph
   oc graph build          rebuild the knowledge graph from the index
+  oc watch [--interval S] [--once]  re-ingest sources when they change
   oc search --as USER Q   permission-filtered hybrid search (for manual checks)
   oc eval [--golden F] [-k N] [--json F]  run the golden eval and print a table
   oc api [--host H --port P]  run the FastAPI service
@@ -14,21 +15,17 @@ Commands:
 from __future__ import annotations
 
 import argparse
+import contextlib
 import logging
 import os
 import sys
 from pathlib import Path
 
-import psycopg
-
 from open_context.core.config import Settings, load_settings
-from open_context.core.connectors import build_connector, source_info
-from open_context.core.connectors.folder import AclManifestError
-from open_context.core.connectors.postgres import PostgresSourceError
 from open_context.core.embeddings import build_embedder
 from open_context.core.identity import IdentityDirectory
-from open_context.core.ingest.pipeline import IngestPipeline
-from open_context.core.parsers import ParserRegistry
+from open_context.core.ingest.runner import IngestRunner, SourceResult
+from open_context.core.models import GraphBuildReport
 from open_context.core.policy import PrincipalOverlapPolicy
 from open_context.core.retrieval.hybrid import HybridRetriever
 from open_context.core.store.db import Database
@@ -51,58 +48,90 @@ def cmd_init_db(settings: Settings) -> int:
     return 0
 
 
-def cmd_ingest(settings: Settings, only: str | None) -> int:
-    """Ingest configured sources and print a report per source."""
-    embedder = build_embedder(settings.embedding)
-    store = _store(settings, embedder.model_id)
-    store.ensure_schema()
-    pipeline = IngestPipeline(store, embedder, ParserRegistry.default(), settings.chunking)
-    targets = [settings.source(only)] if only else settings.sources
-    if not targets:
-        print("no sources configured", file=sys.stderr)
-        return 1
+def _print_ingest(results: list[SourceResult]) -> int:
     rc = 0
-    for cfg in targets:
-        try:
-            report = pipeline.run(build_connector(cfg), source_info(settings, cfg))
-        except (PostgresSourceError, AclManifestError, psycopg.Error) as e:
-            # The run aborted before removing anything; previous data stays as it was.
-            print(f"{cfg.id}: ABORTED {type(e).__name__}: {e}", file=sys.stderr)
+    for r in results:
+        if r.report is None:
+            print(f"{r.source_id}: ABORTED {r.aborted}", file=sys.stderr)
             rc = 1
             continue
+        rep = r.report
         print(
-            f"{cfg.id}: seen={report.documents_seen} written={report.documents_written} "
-            f"chunks={report.chunks_written} removed={report.documents_removed} "
-            f"errors={len(report.errors)}"
+            f"{r.source_id}: seen={rep.documents_seen} written={rep.documents_written} "
+            f"chunks={rep.chunks_written} removed={rep.documents_removed} "
+            f"errors={len(rep.errors)}"
         )
-        for err in report.errors:
+        for err in rep.errors:
             print(f"  ERROR {err}", file=sys.stderr)
-        rc = rc or (1 if report.errors else 0)
-    if settings.graph.ontology is not None:
-        rc = cmd_graph_build(settings) or rc
+        rc = rc or (1 if rep.errors else 0)
     return rc
 
 
-def cmd_graph_build(settings: Settings) -> int:
-    """Rebuild the knowledge graph from what is in the index."""
-    from open_context.core.graph.builder import GraphBuilder
-    from open_context.core.ontology import OntologyError, load_ontology
-
-    if settings.graph.ontology is None:
-        print("graph: no ontology configured (graph.ontology)", file=sys.stderr)
-        return 1
-    try:
-        ontology = load_ontology(settings.graph.ontology, settings)
-    except OntologyError as e:
-        print(f"graph: {e}", file=sys.stderr)
-        return 1
-    report = GraphBuilder(settings.database.url, ontology).build()
+def _print_graph(report: GraphBuildReport) -> None:
     print(
         f"graph: entities={report.entities} relations={report.relations} "
         f"mentions={report.mentions} issues={len(report.issues)}"
     )
     for issue in report.issues:
         print(f"  ISSUE {issue}", file=sys.stderr)
+
+
+def cmd_ingest(settings: Settings, only: str | None) -> int:
+    """Ingest configured sources and print a report per source."""
+    targets = [settings.source(only)] if only else settings.sources
+    if not targets:
+        print("no sources configured", file=sys.stderr)
+        return 1
+    runner = IngestRunner(settings)
+    with runner.lock():
+        rc = _print_ingest(runner.ingest(targets))
+        if settings.graph.ontology is not None:
+            rc = _graph(runner) or rc
+    return rc
+
+
+def _graph(runner: IngestRunner) -> int:
+    from open_context.core.ontology import OntologyError
+
+    try:
+        report = runner.build_graph()
+    except OntologyError as e:
+        print(f"graph: {e}", file=sys.stderr)
+        return 1
+    _print_graph(report)
+    return 0
+
+
+def cmd_graph_build(settings: Settings) -> int:
+    """Rebuild the knowledge graph from what is in the index."""
+    if settings.graph.ontology is None:
+        print("graph: no ontology configured (graph.ontology)", file=sys.stderr)
+        return 1
+    runner = IngestRunner(settings)
+    with runner.lock():
+        return _graph(runner)
+
+
+def cmd_watch(config: Path | None, interval: float, once: bool) -> int:
+    """Re-ingest sources (and rebuild the graph) whenever they change."""
+    from open_context.core.ingest.watch import SourceWatcher, log_poll
+
+    watcher = SourceWatcher(lambda: load_settings(config), settle=not once)
+    if once:
+        result = watcher.poll()
+        log_poll(result)
+        rc = _print_ingest(result.ingested)
+        if result.graph is not None:
+            _print_graph(result.graph)
+        if result.graph_error:
+            print(f"graph: {result.graph_error}", file=sys.stderr)
+            rc = 1
+        if not result.ingested and result.graph is None and not result.graph_error:
+            print("no changes")
+        return rc
+    print(f"watching sources every {interval:g}s (Ctrl+C to stop)", flush=True)
+    with contextlib.suppress(KeyboardInterrupt):
+        watcher.run(interval)
     return 0
 
 
@@ -213,6 +242,9 @@ def main(argv: list[str] | None = None) -> int:
     p_ing.add_argument("--source", default=None, help="only this source id")
     p_g = sub.add_parser("graph", help="knowledge graph commands")
     p_g.add_argument("graph_cmd", choices=["build"], help="build: rebuild from the index")
+    p_w = sub.add_parser("watch", help="re-ingest sources when they change")
+    p_w.add_argument("--interval", type=float, default=30.0, help="seconds between checks")
+    p_w.add_argument("--once", action="store_true", help="check once, ingest changes, exit")
     p_s = sub.add_parser("search", help="search as a demo user")
     p_s.add_argument("--as", dest="user", required=True, help="demo user id")
     p_s.add_argument("-k", type=int, default=5)
@@ -259,6 +291,9 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_api(args.host, args.port)
     if args.cmd == "graph":
         return cmd_graph_build(settings)
+    if args.cmd == "watch":
+        logging.getLogger("open_context.core.ingest.watch").setLevel(logging.INFO)
+        return cmd_watch(args.config, args.interval, args.once)
     if args.cmd == "eval":
         return cmd_eval(settings, args.golden, args.k, args.json_out, args.min_hit_rate)
     return cmd_ingest(settings, args.source)

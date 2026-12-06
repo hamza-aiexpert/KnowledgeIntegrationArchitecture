@@ -7,9 +7,11 @@ What it does, in order:
   1. Finds the project folder (walks up from the exe until it finds pyproject.toml).
   2. Starts Docker Desktop if needed, then the database container (`docker compose up -d db`).
   3. First run only (no chunks in the store): sample files, sample DB, schema, ingest.
-  4. Starts the API, the MCP server and the UI with uv, each logging to logs/<name>.log.
+  4. Starts the API, the MCP server, the UI and the source watcher (`oc watch`, which
+     re-ingests a source when its files or rows change) with uv, each logging to
+     logs/<name>.log.
   5. Opens the UI in the browser and waits. Enter, Ctrl+C or closing the window stops
-     the three services (they run in a Windows job object that dies with the launcher).
+     the services (they run in a Windows job object that dies with the launcher).
 
 Standard library only, so the exe stays small. It never reads or prints secret values:
 from .env it reads only OC_LLM_PROVIDER, to warn when Ollama is not running.
@@ -358,6 +360,10 @@ def main() -> None:
             "mcp", [uv, "run", "oc", "mcp", "--transport", "streamable-http"], root, logs
         )
         procs["ui"] = start("ui", [uv, "run", "oc", "ui"], root, logs)
+        # Re-ingests a source (and rebuilds the graph) when its files or rows change.
+        procs["watch"] = start(
+            "watch", [uv, "run", "--env-file", ".env", "oc", "watch"], root, logs
+        )
         wait_for(
             lambda: port_open(MCP_PORT) and port_open(UI_PORT),
             "the MCP server and the UI",
@@ -369,7 +375,8 @@ def main() -> None:
         say(f"  UI   http://{HOST}:{UI_PORT}")
         say(f"  API  http://{HOST}:{API_PORT}/docs")
         say(f"  MCP  http://{HOST}:{MCP_PORT}/mcp")
-        say("  logs in logs\\api.log, logs\\mcp.log, logs\\ui.log")
+        say("  new or changed files and rows are ingested automatically (checked every 30s)")
+        say("  logs in logs\\api.log, logs\\mcp.log, logs\\ui.log, logs\\watch.log")
         webbrowser.open(f"http://{HOST}:{UI_PORT}")
         say("\nPress Enter (or Ctrl+C) to stop. The database container keeps running.")
         try:

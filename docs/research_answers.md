@@ -4,7 +4,7 @@ This document answers five research questions about Open Context. Section 6
 lists the open-source tools used at each step. Each answer
 separates two things:
 
-- **Built:** what the project does today (Phase 1 plus LLM answers and the ontology/knowledge graph, decisions D1–D49).
+- **Built:** what the project does today (Phase 1 plus LLM answers, the ontology/knowledge graph and automatic re-ingest, decisions D1–D50).
 - **Proposed:** a design for what could come next. Nothing marked "proposed" exists in the code.
 
 The project's quality bar applies to every proposal: permissions are checked
@@ -250,7 +250,7 @@ project, so each would need its own evaluation and license check before use.
 | **LLM Wiki** | Markdown files in git, built with MkDocs | Pages as plain files with history and review; a lint job checks staleness and broken links |
 | **Better parsing and OCR** | Docling with OCR on (EasyOCR or Tesseract), Unstructured | Scanned PDFs (currently they yield no text) |
 | **Reranking** | `bge-reranker-v2-m3` through sentence-transformers | Re-score the top RRF candidates and send fewer passages to the LLM |
-| **Incremental ingestion** | Own hash check first; Debezium (change data capture) for databases | Re-process only what changed |
+| **Incremental ingestion** | Own hash check per document; Debezium (change data capture) for databases | Re-process only the documents that changed. `oc watch` (built, D50) already finds *which source* changed by polling, then re-ingests that source in full. |
 | **Caching** | Valkey, or a Postgres table | Answer and embedding cache. The key must include the caller's principal set and the source versions. |
 | **LLM serving and routing** | vLLM, llama.cpp, LiteLLM | Faster local serving; send simple questions to small models |
 | **Authentication** | Keycloak (OIDC), Authlib | Replace the demo identity with real login and MCP authorization |

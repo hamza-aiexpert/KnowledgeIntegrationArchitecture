@@ -5,7 +5,7 @@ document. Everything below describes code that exists in this repository. Where
 something was not built or not verified, it says so.
 
 Related documents: [README.md](../README.md) (setup and usage),
-[decisions.md](decisions.md) (49 design decisions, D1–D49),
+[decisions.md](decisions.md) (50 design decisions, D1–D50),
 [eval_results.md](eval_results.md) (latest eval run).
 
 ---
@@ -31,13 +31,14 @@ clients of the API; they contain no access logic.
 | Area | Status |
 |---|---|
 | Phase 1 slices 1–9 | Built and committed locally (9 commits, one per slice) |
-| Tests | 436 collected: 434 pass, 2 skipped (Docling tests, opt-in with `OC_RUN_ML=1`) |
+| Tests | 444 collected: 442 pass, 2 skipped (Docling tests, opt-in with `OC_RUN_ML=1`) |
 | Lint / format / types | `ruff check`, `ruff format --check`, `mypy --strict`: clean |
 | Eval (real model) | 37/37 cases, hit@5 27/27, MRR 0.948, **0 permission violations** |
 | uv (non-Docker) path | Run live: API, MCP over streamable HTTP, UI, ingest, eval |
 | Docker path | `Dockerfile` and `docker-compose.yml` written; **end-to-end run not yet verified** (D42) |
 | Git remote / CI | **No git remote is configured.** `.github/workflows/ci.yml` exists but has never run |
 | Ontology and knowledge graph (added after Phase 1) | Built (D47–D49): YAML ontology, graph built at ingest, permission-filtered API/MCP/UI. Run live on the sample data (14 entities, 7 relations, 10 mentions, 0 issues) |
+| Automatic re-ingest (added after Phase 1) | Built (D50): `oc watch` re-ingests a source when its files, rows or config change, and rebuilds the graph; started by the launcher |
 | LLM answers (added after Phase 1) | Built (D44, D46): Ollama (default) or OpenAI, via API/MCP/UI. Run live with OpenAI `gpt-4.1-mini`; **not yet run against a live Ollama** |
 
 ## 3. Architecture
@@ -103,7 +104,7 @@ src/open_context/
     ontology.py          ontology model, validation against the source config
     graph/               graph builder and permission-aware reader
     retrieval/           hybrid search, document reader, source status
-    store/               db pool, PgStore, SQL migrations 001–003
+    store/               db pool, PgStore, SQL migrations 001–004
 config/open_context.yaml   the main config file
 config/ontology.yaml       entity types, relations and table mappings
 sample_data/               users.yaml, docs/ (+ _acl.yaml), postgres/seed.sql, modified_dates.yaml
@@ -239,6 +240,7 @@ API errors become generic tool errors ("not found", "invalid request",
 | `oc init-db` | Create or migrate the schema |
 | `oc ingest` | `--source ID`; rebuilds the graph afterwards if an ontology is configured |
 | `oc graph build` | Rebuild the knowledge graph from the index; prints counts and skipped rows |
+| `oc watch` | `--interval S` (default 30), `--once`; re-ingest sources that changed, then rebuild the graph |
 | `oc search --as USER QUERY` | `-k` |
 | `oc eval` | `--golden`, `-k`, `--json FILE`, `--min-hit-rate X`; exit 1 on any violation or error |
 | `oc api` | `--host`, `--port` |
@@ -294,6 +296,8 @@ PostgreSQL 17 with pgvector (`pgvector/pgvector:pg17`). Migrations live in
 - `graph_entities`, `graph_relations`, `graph_mentions` (migration 003), and
   the SQL function `oc_docs_visible` (D48). Row documents' `metadata` now
   also holds the rendered column values the graph is built from.
+- `ingest_state` (migration 004): fingerprints of what was last ingested, per
+  source, and of the ontology (D50). Hashes only.
 
 The model id and dimension are pinned in the store. Pointing it at a different
 model raises `SchemaMismatchError`.
@@ -364,7 +368,7 @@ Sample data:
 | 3 | Every result has source, freshness and citation in the API, MCP and UI | Met | `SearchHit` requires `citation` and `freshness`; `test_every_hit_has_source_freshness_and_citation` (API), `test_search_returns_citations_and_freshness` (MCP), `test_stale_badge_and_citation_rendered` (UI) |
 | 4 | Switching the demo identity in the UI changes results for the same query | Met | `tests/ui/test_ui.py::test_switching_identity_changes_results`; checked live (Alice: 2 hidden; Bob: *Salary Bands 2026* first) |
 | 5 | Eval runs with one command and prints a table | Met | `oc eval`; `tests/eval/test_eval.py::test_oc_eval_prints_a_table_and_sets_the_exit_code`; `docs/eval_results.md` |
-| 6 | Tests, lint and type-check pass | Met locally | 434 passed, 2 skipped; ruff and mypy clean. CI has never run (no remote). |
+| 6 | Tests, lint and type-check pass | Met locally | 442 passed, 2 skipped; ruff and mypy clean. CI has never run (no remote). |
 
 ## 11. Known limitations and gaps
 
@@ -385,7 +389,7 @@ Sample data:
   label/alias matches; no inference; not covered by the eval; rebuilt in full.
   Databases ingested before this change need `oc ingest` again (the graph
   build reports rows without stored values).
-- **Full re-ingest:** every run re-parses and re-embeds everything, so cost
+- **Full re-ingest:** every run (manual or by `oc watch`) re-parses and re-embeds the whole source, so cost
   grows with corpus size.
 - **Full-text search** uses the `english` configuration only. OCR is disabled,
   so scanned PDFs yield no text.
@@ -397,8 +401,10 @@ Sample data:
 
 ## 12. Operating notes
 
-- **Changing access:** edit `_acl.yaml` or the table `acl` in the config, then
-  run `oc ingest`. A new ACL takes effect only after re-ingest.
+- **Changing access:** edit `_acl.yaml` or the table `acl` in the config. With
+  `oc watch` running (the launcher starts it) the source is re-ingested within
+  about a minute; otherwise run `oc ingest`. A new ACL takes effect only after
+  re-ingest.
 - **Adding a source:** add it under `sources:` in the config. For Postgres,
   create a SELECT-only role and put its URL in the environment variable named by
   `dsn_env`.
@@ -417,5 +423,5 @@ These are suggestions only; none of them is implemented.
 1. Verify the Docker path end to end, push to a remote, and get CI green.
 2. Replace the demo identity with real authentication (OIDC for API and UI, MCP authorization).
 3. Add a relevance threshold or "no good match" state, and extend the golden set with harder, larger data.
-4. Add incremental ingestion, skipping unchanged documents by content hash.
+4. Add incremental ingestion, skipping unchanged documents by content hash (`oc watch` already detects *which source* changed, D50).
 5. Install Ollama, pull the model, and add answer-quality cases (faithfulness, citation correctness) to the eval.
