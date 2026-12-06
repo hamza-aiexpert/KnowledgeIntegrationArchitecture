@@ -1,0 +1,203 @@
+"""Gradio UI (thin client): view functions over the real API, plus the
+acceptance test that the UI never *receives* hidden content, by recording
+every HTTP response body the UI's client gets from the API.
+"""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Iterator
+from datetime import UTC, datetime
+from typing import Any
+
+import httpx
+import pytest
+from fastapi.testclient import TestClient
+
+from open_context.api.app import create_app
+from open_context.api_client import OpenContextClient
+from open_context.core.config import Settings
+from open_context.core.ingest.pipeline import document_id
+from open_context.core.models import Citation, Freshness, Location, SearchHit
+from open_context.core.service import ContextService
+from open_context.ui import views
+from open_context.ui.app import build_ui
+
+pytestmark = pytest.mark.integration
+
+# doc -> users allowed (text-format sample docs that contain canaries)
+CANARY_DOCS = {
+    "OC-CANARY-POSTMORTEM-ENG": ("engineering/incident_postmortem_2026_09.md", {"alice", "carol"}),
+    "OC-CANARY-SALARY-BANDS": ("hr/salary_bands_2026.md", {"bob", "carol"}),
+    "OC-CANARY-HR-INVESTIGATIONS": ("hr/open_investigations.txt", {"bob"}),
+    "OC-CANARY-BUDGET-2027": ("finance/budget_2027_draft.md", {"carol"}),
+    "OC-CANARY-PROJECT-FALCON": ("exec/acquisition_plan_project_falcon.md", {"carol"}),
+    "OC-CANARY-NO-ACL": ("legacy/unassigned_notes.md", set()),
+}
+USERS = ("alice", "bob", "carol", "dave")
+PROBES = [
+    *CANARY_DOCS,
+    "salary bands engineer",
+    "Project Falcon acquisition",
+    "budget revenue headcount",
+    "HR investigation",
+    "confidential restricted",
+]
+
+
+class Recorder:
+    """Collects every response body the UI's HTTP client receives."""
+
+    def __init__(self) -> None:
+        self.bodies: list[str] = []
+
+    def __call__(self, response: httpx.Response) -> None:
+        response.read()
+        self.bodies.append(response.text)
+
+
+@pytest.fixture
+def ui(settings: Settings, service: ContextService) -> Iterator[tuple[OpenContextClient, Recorder]]:
+    app = create_app(settings, service_factory=lambda _: service)
+    with TestClient(app) as http:  # TestClient is an httpx.Client
+        rec = Recorder()
+        http.event_hooks["response"].append(rec)
+        yield OpenContextClient(http, client_name="ui"), rec
+
+
+def _strip_own_input(obj: Any) -> Any:
+    """Drop `query` fields: they only echo what this same user typed."""
+    if isinstance(obj, dict):
+        return {k: _strip_own_input(v) for k, v in obj.items() if k != "query"}
+    if isinstance(obj, list):
+        return [_strip_own_input(v) for v in obj]
+    return obj
+
+
+def test_ui_never_receives_hidden_content(ui: tuple[OpenContextClient, Recorder]) -> None:
+    client, rec = ui
+    for user in USERS:
+        rec.bodies.clear()
+        rendered: list[str] = []
+        for probe in PROBES:
+            view = views.run_search(client, user, probe, 20)
+            rendered += [
+                views.render_hit(i, SearchHit.model_validate(h)) for i, h in enumerate(view.hits, 1)
+            ]
+            rendered.append(view.hidden)
+        views.sources_rows(client, user)
+        views.audit_rows(client, user, 200)
+        assert len(rec.bodies) == len(PROBES) + 2
+        received = json.dumps([_strip_own_input(json.loads(b)) for b in rec.bodies])
+        for canary, (doc, allowed) in CANARY_DOCS.items():
+            if user in allowed:
+                continue
+            doc_id = document_id("company-docs", f"file://company-docs/{doc}")
+            for blob, where in ((received, "API responses"), ("".join(rendered), "rendered UI")):
+                assert canary not in blob, f"{user}: {canary} in {where}"
+                assert doc_id not in blob, f"{user}: id of {doc} in {where}"
+                assert doc not in blob, f"{user}: path of {doc} in {where}"
+
+
+def test_switching_identity_changes_results(ui: tuple[OpenContextClient, Recorder]) -> None:
+    client, _ = ui
+    q = "salary bands for engineers"
+    uris = {
+        u: {h["citation"]["source_uri"] for h in views.run_search(client, u, q, 5).hits}
+        for u in USERS
+    }
+    salary = "file://company-docs/hr/salary_bands_2026.md"
+    assert salary in uris["carol"] and salary in uris["bob"]
+    assert salary not in uris["alice"] and salary not in uris["dave"]
+
+
+def test_hidden_notice_is_count_only(ui: tuple[OpenContextClient, Recorder]) -> None:
+    client, _ = ui
+    view = views.run_search(client, "dave", "OC-CANARY-PROJECT-FALCON Project Falcon", 5)
+    assert view.hidden.startswith("🔒 ") and view.hidden.endswith("hidden by access rules")
+    assert "Falcon" not in view.hidden
+    assert views.hidden_notice(0) == "" and views.hidden_notice(None) == ""
+    assert views.hidden_notice(1) == "🔒 1 result hidden by access rules"
+
+
+def test_stale_badge_and_citation_rendered(ui: tuple[OpenContextClient, Recorder]) -> None:
+    client, _ = ui
+    hits = [
+        SearchHit.model_validate(h)
+        for h in views.run_search(client, "bob", "business meals reimbursed alcohol", 5).hits
+    ]
+    expense = next(h for h in hits if h.citation.source_uri.endswith("expense_policy.md"))
+    html = views.render_hit(1, expense)
+    assert "STALE" in html and "Expense Policy" in html and "Source modified" in html
+    fresh = views.run_search(client, "bob", "guest wifi reception", 1).hits[0]
+    assert "fresh</span>" in views.render_hit(1, SearchHit.model_validate(fresh))
+
+
+def test_render_escapes_document_html() -> None:
+    now = datetime.now(UTC)
+    hit = SearchHit(
+        chunk_id='c"1',
+        document_id="d",
+        text="<script>alert(1)</script> & more",
+        score=1.0,
+        vector_rank=1,
+        keyword_rank=None,
+        citation=Citation(
+            source_id="s",
+            source_uri="file://s/<b>x</b>",
+            document_id="d",
+            document_title="<img src=x onerror=alert(1)>",
+            location=Location(),
+            label="<img src=x onerror=alert(1)>",
+        ),
+        freshness=Freshness(
+            source_modified_at=now, ingested_at=now, age_days=0, stale_after_days=30, is_stale=False
+        ),
+    )
+    html = views.render_hit(1, hit)
+    assert "<script>" not in html and "<img" not in html and "<b>x" not in html
+    assert "&lt;script&gt;" in html and 'data-chunk-id="c&quot;1"' in html
+
+
+def test_feedback_sources_and_audit_views(ui: tuple[OpenContextClient, Recorder]) -> None:
+    client, _ = ui
+    hit = views.run_search(client, "dave", "guest wifi", 1).hits[0]
+    assert "saved" in views.send_feedback(client, "dave", hit["chunk_id"], "up", "ok", "guest wifi")
+    msg = views.send_feedback(client, "dave", "no-such-chunk", "down", None, None)
+    assert msg.startswith("⚠️ Feedback not saved") and "not found" in msg
+    rows, note = views.sources_rows(client, "dave")
+    assert rows[0][2] == 4 and "only documents this identity may read" in note
+    rows, _ = views.audit_rows(client, "dave")
+    assert rows and all(r[2] == "ui" for r in rows)
+    assert {r[1] for r in rows} >= {"search", "submit_feedback", "list_sources"}
+
+
+def test_views_require_identity(ui: tuple[OpenContextClient, Recorder]) -> None:
+    client, rec = ui
+    assert views.run_search(client, None, "x", 5).status == "Select a demo identity first."
+    assert views.sources_rows(client, None)[0] == []
+    assert rec.bodies == []  # nothing was even requested
+
+
+def test_build_ui_smoke(ui: tuple[OpenContextClient, Recorder]) -> None:
+    client, _ = ui
+    demo = build_ui(client)
+    cfg = json.dumps(demo.config, default=str)
+    assert "Demo identity, not real authentication" in cfg
+    assert views.identity_choices(client)[0][1] == "alice"
+
+
+def test_ui_analytics_off_by_default(
+    ui: tuple[OpenContextClient, Recorder], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("GRADIO_ANALYTICS_ENABLED", raising=False)
+    assert build_ui(ui[0]).analytics_enabled is False
+
+
+def test_launch_options_disable_run_history() -> None:
+    from open_context.ui.app import launch_options
+
+    opts = launch_options("127.0.0.1", 7860)
+    assert opts["run_history"] is False
+    assert "runs" not in opts["footer_links"] and "api" not in opts["footer_links"]
+    assert opts["show_error"] is False

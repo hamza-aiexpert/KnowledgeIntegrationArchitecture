@@ -6,6 +6,7 @@ Commands:
   oc search --as USER Q   permission-filtered hybrid search (for manual checks)
   oc api [--host H --port P]  run the FastAPI service
   oc mcp [--transport stdio|streamable-http] [--api-url URL]  run the MCP server
+  oc ui [--api-url URL] [--host H --port P]  run the Gradio UI
 """
 
 from __future__ import annotations
@@ -135,10 +136,19 @@ def main(argv: list[str] | None = None) -> int:
     p_mcp.add_argument("--api-url", default=os.environ.get("OC_API_URL", "http://127.0.0.1:8000"))
     p_mcp.add_argument("--host", default="127.0.0.1")
     p_mcp.add_argument("--port", type=int, default=8001)
+    p_ui = sub.add_parser("ui", help="run the Gradio UI")
+    p_ui.add_argument("--api-url", default=os.environ.get("OC_API_URL", "http://127.0.0.1:8000"))
+    p_ui.add_argument("--host", default="127.0.0.1")
+    p_ui.add_argument("--port", type=int, default=7860)
     args = ap.parse_args(argv)
     if args.cmd == "mcp":  # needs no database settings: it only talks to the API
         logging.basicConfig(level=logging.WARNING, stream=sys.stderr)
         return cmd_mcp(args.transport, args.api_url, args.host, args.port)
+    if args.cmd == "ui":  # likewise: a thin client of the API
+        from open_context.ui.app import run as run_ui
+
+        run_ui(args.api_url, args.host, args.port)
+        return 0
 
     logging.basicConfig(
         level=logging.INFO if args.verbose else logging.WARNING,

@@ -116,3 +116,15 @@ Format: **Decision**, then alternatives considered and the reason.
 ## D24. One small API client module shared by MCP and UI
 - **Decision:** `api_client.py` holds an async client (MCP) and a sync client (Gradio), both parsing responses into the core's Pydantic models and mapping 401/404/422 to typed errors.
 - **Reason:** both clients stay thin, and response schemas are defined once.
+
+## D25. Gradio UI is a thin client of the HTTP API
+The UI (`ui/app.py` wiring, `ui/views.py` formatting) calls the API through `OpenContextClient` with `X-OC-Client: ui`. It has no access, retrieval or staleness logic: hits, `hidden_count`, freshness and `is_stale` all come from the API. The UI server never connects to Postgres.
+
+## D26. "UI never receives hidden content" is proven on recorded traffic
+`tests/ui/test_ui.py` records every API response the UI process receives (an httpx event hook) and asserts no canary or forbidden chunk id appears, for each demo user, across search, feedback, sources and audit. Mutation check: removing the search ACL makes this test fail at the API-response stage.
+
+## D27. Document text is HTML-escaped; identity switch re-runs everything
+Every document-derived string goes through `html.escape` before it is rendered. Changing the identity re-runs the current search, Sources and Audit as the new user, and tab selection reloads its table, so nothing from the previous identity stays on screen.
+
+## D28. Gradio telemetry and run history off by default
+`analytics_enabled` is off unless `GRADIO_ANALYTICS_ENABLED=True`. `launch(run_history=False)` is set because Gradio 6 otherwise keeps every call's outputs in browser storage, where they would survive an identity switch. The footer drops the "Use via API" and "runs" links; `/gradio_api/runs` returns 404. `show_error=False` keeps server exceptions out of the browser.

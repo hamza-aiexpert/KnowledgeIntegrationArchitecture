@@ -1,0 +1,155 @@
+"""Gradio Blocks UI: a thin client over the Open Context API.
+
+Layout and event wiring only; everything shown comes from ``views`` (which only
+calls the API). Run with ``oc ui --api-url http://127.0.0.1:8000``.
+"""
+
+from __future__ import annotations
+
+import os
+from typing import Any
+
+import gradio as gr
+import httpx
+
+from open_context.api_client import OpenContextClient
+from open_context.core.models import SearchHit
+from open_context.ui import views
+
+CSS = """
+.oc-hit { border: 1px solid var(--border-color-primary); border-radius: 8px;
+          padding: 10px 12px; margin: 2px 0; }
+.oc-hit-head { display: flex; gap: 8px; align-items: center; margin-bottom: 4px; }
+.oc-snippet { white-space: pre-wrap; margin: 4px 0 6px; }
+.oc-cite { font-size: 0.92em; }
+.oc-cite code { font-size: 0.85em; opacity: 0.75; }
+.oc-fresh { font-size: 0.85em; opacity: 0.8; margin-top: 2px; }
+.oc-badge { font-size: 0.75em; font-weight: 600; padding: 1px 8px; border-radius: 10px; }
+.oc-stale { background: #fde2c8; color: #8a3b00; }
+.oc-fresh { }
+.oc-badge.oc-fresh { background: #d7f2dd; color: #145a24; }
+.oc-banner { border-left: 4px solid #d98b00; padding-left: 10px; }
+"""
+
+
+def build_ui(client: OpenContextClient) -> gr.Blocks:
+    """Build the Blocks app around an API client."""
+    demo: gr.Blocks
+    # Telemetry off unless the operator explicitly opts in.
+    analytics = os.environ.get("GRADIO_ANALYTICS_ENABLED") == "True"
+    with gr.Blocks(title="Open Context", analytics_enabled=analytics) as demo:
+        gr.Markdown("# Open Context\nPermission-aware company knowledge, with sources.")
+        with gr.Row():
+            identity = gr.Dropdown(label="Demo identity", choices=[], value=None, scale=2)
+            gr.Markdown(views.DEMO_BANNER, elem_classes=["oc-banner"])
+
+        hits_state = gr.State([])
+        last_query = gr.State("")
+
+        with gr.Tab("Search"):
+            with gr.Row():
+                query = gr.Textbox(
+                    label="Ask or search",
+                    placeholder="e.g. hotel limit per night",
+                    scale=5,
+                    autofocus=True,
+                )
+                k = gr.Slider(1, 20, value=5, step=1, label="Results", scale=1)
+            search_btn = gr.Button("Search", variant="primary")
+            status = gr.Markdown()
+            hidden = gr.Markdown()
+
+            @gr.render(inputs=[hits_state, identity, last_query])  # type: ignore[untyped-decorator]
+            def _results(hits: list[dict[str, Any]], user: str | None, q: str) -> None:
+                for i, raw in enumerate(hits, 1):
+                    hit = SearchHit.model_validate(raw)
+                    with gr.Group():
+                        gr.HTML(views.render_hit(i, hit))
+                        with gr.Row():
+                            comment = gr.Textbox(
+                                placeholder="Optional comment",
+                                show_label=False,
+                                scale=6,
+                                max_lines=2,
+                            )
+                            up = gr.Button("👍", scale=0, min_width=60)
+                            down = gr.Button("👎", scale=0, min_width=60)
+                        note = gr.Markdown()
+
+                    def _vote(c: str, rating: str, chunk_id: str = hit.chunk_id) -> str:
+                        return views.send_feedback(client, user, chunk_id, rating, c, q)  # type: ignore[arg-type]
+
+                    up.click(lambda c, _v=_vote: _v(c, "up"), inputs=[comment], outputs=[note])
+                    down.click(lambda c, _v=_vote: _v(c, "down"), inputs=[comment], outputs=[note])
+
+        with gr.Tab("Sources") as sources_tab:
+            sources_status = gr.Markdown()
+            sources_tbl = gr.Dataframe(headers=views.SOURCE_HEADERS, interactive=False)
+            sources_btn = gr.Button("Refresh")
+
+        with gr.Tab("Audit") as audit_tab:
+            audit_status = gr.Markdown()
+            audit_tbl = gr.Dataframe(headers=views.AUDIT_HEADERS, interactive=False)
+            audit_btn = gr.Button("Refresh")
+
+        def do_search(user: str | None, q: str, n: float) -> tuple[str, str, list[Any], str]:
+            v = views.run_search(client, user, q, int(n))
+            return v.status, v.hidden, v.hits, q
+
+        def load_sources(user: str | None) -> tuple[list[list[Any]], str]:
+            return views.sources_rows(client, user)
+
+        def load_audit(user: str | None) -> tuple[list[list[Any]], str]:
+            return views.audit_rows(client, user)
+
+        search_outputs = [status, hidden, hits_state, last_query]
+        search_btn.click(do_search, [identity, query, k], search_outputs)
+        query.submit(do_search, [identity, query, k], search_outputs)
+        sources_btn.click(load_sources, [identity], [sources_tbl, sources_status])
+        audit_btn.click(load_audit, [identity], [audit_tbl, audit_status])
+        # Opening a tab always shows current data for the selected identity.
+        sources_tab.select(load_sources, [identity], [sources_tbl, sources_status])
+        audit_tab.select(load_audit, [identity], [audit_tbl, audit_status])
+
+        # Switching identity re-runs everything as the new user, so nothing the
+        # previous identity could see stays on screen.
+        def on_identity(
+            user: str | None, q: str, n: float
+        ) -> tuple[str, str, list[Any], str, list[list[Any]], str, list[list[Any]], str]:
+            s = do_search(user, q, n) if q.strip() else ("", "", [], "")
+            return (*s, *load_sources(user), *load_audit(user))
+
+        identity.change(
+            on_identity,
+            [identity, query, k],
+            [*search_outputs, sources_tbl, sources_status, audit_tbl, audit_status],
+        )
+
+        def init() -> Any:
+            choices = views.identity_choices(client)
+            return gr.update(choices=choices, value=choices[0][1] if choices else None)
+
+        demo.load(init, None, [identity])
+    return demo
+
+
+def launch_options(host: str, port: int) -> dict[str, Any]:
+    """Gradio launch settings. Run history is OFF: Gradio would otherwise keep
+    every call's results in the browser (surviving an identity switch) and offer
+    to upload them to a Hugging Face bucket."""
+    return {
+        "server_name": host,
+        "server_port": port,
+        "css": CSS,
+        "show_error": False,
+        "run_history": False,
+        "footer_links": ["gradio", "settings"],
+    }
+
+
+def run(api_url: str, host: str = "127.0.0.1", port: int = 7860) -> None:
+    """Launch the UI against the API at ``api_url``."""
+    # No usage analytics to third parties unless the operator explicitly opts in.
+    os.environ.setdefault("GRADIO_ANALYTICS_ENABLED", "False")
+    client = OpenContextClient(httpx.Client(base_url=api_url, timeout=30.0), client_name="ui")
+    build_ui(client).launch(**launch_options(host, port))
