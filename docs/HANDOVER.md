@@ -1,6 +1,6 @@
 # Open Context: MVP handover (Phase 1)
 
-State as of 2026-12-07, commit `d679177`. Everything below describes code that
+State as of 2026-12-07, commit `0af0eeb`. Everything below describes code that
 exists in this repository. Where something was not built or not verified, it
 says so.
 
