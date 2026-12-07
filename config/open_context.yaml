@@ -17,10 +17,12 @@ freshness:
 identity:
   directory: ../sample_data/users.yaml
 
-# Answer generation ("Answer with LLM", POST /v1/answer, MCP `answer`).
-# The model only receives passages the caller may already read.
-#   ollama: local server, nothing leaves this machine (default)
-#   openai: OpenAI API, key from OPENAI_API_KEY; permitted passages are sent to OpenAI
+# Answer generation ("Answer with LLM", POST /v1/answer, MCP `answer`) and the
+# optional `oc ontology draft --llm` review pass. The model only receives
+# passages/schema names the caller may already read.
+#   ollama: local server, nothing leaves this machine (default; use this)
+#   openai: external OpenAI API, key from OPENAI_API_KEY (disabled here: no
+#           external calls are made unless provider is explicitly changed)
 #   none:   off
 # Env overrides: OC_LLM_PROVIDER, OC_LLM_MODEL, OC_OLLAMA_URL, OC_OPENAI_BASE_URL.
 llm:

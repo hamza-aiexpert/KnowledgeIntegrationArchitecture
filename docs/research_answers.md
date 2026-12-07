@@ -4,7 +4,7 @@ This document answers five research questions about Open Context. Section 6
 lists the open-source tools used at each step. Each answer
 separates two things:
 
-- **Built:** what the project does today (Phase 1 plus LLM answers, the ontology/knowledge graph and automatic re-ingest, decisions D1–D50).
+- **Built:** what the project does today (Phase 1 plus LLM answers, the ontology/knowledge graph, automatic re-ingest and ontology drafting, decisions D1-D52).
 - **Proposed:** a design for what could come next. Nothing marked "proposed" exists in the code.
 
 The project's quality bar applies to every proposal: permissions are checked
@@ -79,7 +79,7 @@ The four pieces have different roles:
 
 | Piece | Role | How it relates to Open Context |
 |---|---|---|
-| **Ontology graph** | The schema: which entity types and relations may exist (`Contract —belongs_to→ Customer`) | **Built (D47):** `config/ontology.yaml` defines types with typed properties and enums, relations with domain, range and cardinality, and how tables map onto them. It is checked against the source config at load time. |
+| **Ontology graph** | The schema: which entity types and relations may exist (`Contract —belongs_to→ Customer`) | **Built (D47, D51, D52):** `config/ontology.yaml` defines types with typed properties and enums, relations with domain, range and cardinality, and how tables map onto them. It is checked against the source config at load time. `oc ontology draft` proposes a candidate from the configured table schema, which a person reviews and merges; `--llm` lets local Ollama rename and describe existing entries from schema names only, and nothing applies it automatically. |
 | **Knowledge graph** | The instances: "Contract C-2026-001 belongs to Polder Foods" | **Built (D47, D48)** from tables (exact) plus label/alias mentions in passages. Extraction from free text is not built. |
 | **LLM Wiki** | Pages an LLM writes and keeps up to date by compiling raw sources into Markdown (Karpathy's pattern: ingest, query, lint) | Not built. It would hold summaries, one page per entity. |
 | **MCP** | The protocol agents use to call tools | **Built:** `search`, `answer`, `get_document`, `submit_feedback`, `graph_schema`, `find_entities`, `get_entity` |
@@ -184,9 +184,10 @@ set shows we answer badly.
 | Embedding | `bge-small-en-v1.5`, 384 dimensions, runs locally | No API cost; small index; fast HNSW |
 | Retrieval | One SQL statement, ACL inside, 50 candidates per branch | No extra round trips; nothing to filter afterwards |
 | LLM input | Only the top 6 permitted passages, capped at 12,000 characters | Bounded prompt size |
+| LLM input (ontology review) | Schema names, PostgreSQL types, keys, foreign keys and sampled enums; no rows or documents | The review stays local and cannot invent columns |
 | LLM calls | No hits: the LLM is not called (`no_sources`) | No spend on questions that cannot be answered |
 | LLM output | `max_output_tokens` 600, temperature 0.1 | Bounded and predictable cost |
-| Model choice | Local Ollama by default; OpenAI optional | Zero marginal cost locally |
+| Model choice | Local Ollama only in this setup; the OpenAI provider exists but is not configured | Zero marginal cost locally, nothing leaves the machine |
 
 ### Proposed cost reductions
 
@@ -218,13 +219,13 @@ Versions and the dependency list are in `pyproject.toml`.
 | **Vector index** | pgvector | `vector(384)` column, HNSW index, cosine distance, iterative scan | PostgreSQL License |
 | **Retrieval** | SQL in PostgreSQL | Vector + full-text search, RRF fusion and the ACL check in one statement | — |
 | **Validation and models** | Pydantic v2 | Config, requests, responses and typed results | MIT |
-| **Ontology and knowledge graph** | Own code (`core/ontology.py`, `core/graph/`) + PyYAML + PostgreSQL tables | YAML ontology checked with Pydantic; graph stored in Postgres and filtered in SQL | — |
+| **Ontology and knowledge graph** | Own code (`core/ontology.py`, `core/ontology_draft.py`, `core/graph/`) + PyYAML + PostgreSQL tables | YAML ontology checked with Pydantic; a candidate can be drafted from the source schema, optionally reviewed by local Ollama; graph stored in Postgres and filtered in SQL | - |
 | **HTTP API** | FastAPI + Uvicorn | `/v1/search`, `/v1/answer`, documents, feedback, audit | MIT / BSD-3 |
 | **Agent access** | MCP Python SDK | MCP server over stdio or streamable HTTP | MIT |
 | **HTTP client** | httpx | The MCP server and UI call the API | BSD-3 |
 | **User interface** | Gradio | Search, Answer with LLM, document view, feedback (mounted on FastAPI) | Apache 2.0 |
 | **LLM runtime (local)** | Ollama | Serves the local model over `/api/chat` | MIT |
-| **LLM model (local)** | Qwen2.5 (`7b` default, `1.5b` on slow machines) | Writes cited answers from permitted passages | Apache 2.0 |
+| **LLM model (local)** | Qwen2.5 (`7b` default, `1.5b` on slow machines) | Writes cited answers from permitted passages; optionally names/describes an ontology draft from schema metadata | Apache 2.0 |
 | **LLM (optional, hosted)** | OpenAI API (`gpt-4.1-mini`) | Second provider. **Not open source**; permitted passages leave the machine. | Proprietary |
 | **Containers** | Docker Engine / Compose, image `pgvector/pgvector:pg17` | Database and app images | Apache 2.0 |
 | **Packaging** | uv, hatchling | Environments, lock file, build | MIT, Apache 2.0 / MIT |

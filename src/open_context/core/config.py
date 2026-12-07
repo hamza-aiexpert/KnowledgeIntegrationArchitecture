@@ -80,11 +80,12 @@ _ENV_NAME_RE = re.compile(r"^[A-Z][A-Z0-9_]*$")
 
 
 class LLMConfig(BaseModel):
-    """Answer generation: ``none`` (off), ``ollama`` (local server) or ``openai``.
+    """Answer generation and the optional ontology review: ``none``, ``ollama`` or ``openai``.
 
-    The model only ever receives passages the caller may already read (see D44).
-    With ``openai``, or an Ollama server on another machine, those passages
-    leave this machine (D46).
+    The default is the local Ollama server. The model only ever receives passages
+    the caller may already read (see D44); the ontology review pass (D52) sends
+    schema names, not row content. With ``openai``, or an Ollama server on another
+    machine, that text leaves this machine (D46).
     """
 
     provider: Literal["none", "ollama", "openai"] = "none"

@@ -8,7 +8,10 @@ question returns different results for different users, and nothing a user may
 not see ever leaves the server.
 
 Status: **Phase 1** (folder and PostgreSQL sources, hybrid search, permissions,
-audit, feedback, MCP, API, UI, eval). Design decisions: [docs/decisions.md](docs/decisions.md).
+audit, feedback, MCP, API, UI, eval) plus the knowledge graph, source watching,
+local-LLM answers and ontology drafting (with an optional local-LLM review)
+added after it. Design decisions:
+[docs/decisions.md](docs/decisions.md).
 Latest eval: [docs/eval_results.md](docs/eval_results.md).
 
 > **Demo identity, not authentication.** Callers say who they are (`X-OC-User`
@@ -36,7 +39,7 @@ docker compose run --rm ingest    # ingest the sample documents and database
 `ingest` should print two lines with `errors=0`:
 
 ```
-company-docs: seen=18 written=18 chunks=40 removed=0 errors=0
+company-docs: seen=22 written=22 chunks=62 removed=0 errors=0
 ops-db: seen=17 written=17 chunks=17 removed=0 errors=0
 ```
 
@@ -128,6 +131,24 @@ the `ops-db` tables become entities. `oc ingest` builds the graph after
 ingesting; `oc graph build` rebuilds it alone and lists rows it skipped (for
 example a value outside an enum).
 
+`oc ontology draft` proposes that file from the source schema: it reads the
+PostgreSQL catalog for the configured tables (keys, foreign keys, enum types,
+column names and, with value sampling, low-cardinality values), reuses the
+current names and relations as a prior, validates the result with the normal
+loader, and prints a diff. It writes `config/ontology.draft.yaml` and **never
+applies it**; review the YAML, then merge it or point `graph.ontology` at it.
+
+Add `--llm` to let the configured model (local Ollama by default) rename the
+existing types, properties and relations and write one-sentence descriptions.
+It receives schema names only, cannot add or remove anything, and every
+suggestion is checked or dropped. Without the flag no model is called.
+
+```bash
+uv run --env-file .env oc ontology draft                  # candidate next to ontology.yaml
+uv run --env-file .env oc ontology draft --llm            # + local Ollama naming/descriptions
+uv run --env-file .env oc ontology draft --ignore-existing --stdout   # schema only, to the terminal
+```
+
 Access follows the documents: an entity or relation is shown only if the caller
 may read **every** document it was built from, and a mention only if the caller
 may read that passage. Dave sees products but no customers; Alice sees
@@ -157,14 +178,11 @@ numbered passages it was generated from, with citations and freshness. Without
 Ollama running, answers return 503 and everything else works. Turn it off with
 `llm.provider: none` in the config.
 
-To use OpenAI instead (for example while Ollama is not installed), put this in
-`.env`; the key is read from `OPENAI_API_KEY`. The passages the caller may read
-are then sent to OpenAI.
-
-```bash
-OC_LLM_PROVIDER=openai
-OC_LLM_MODEL=gpt-4.1-mini
-```
+This setup is **local only**: no external API is used. The OpenAI provider still
+exists in the code for a later phase, but it is not configured here and no
+passages are sent to OpenAI. If you ever switch `OC_LLM_PROVIDER=openai`, the
+permitted passages would leave the machine and `OPENAI_API_KEY` would be
+required.
 
 ### Call the API
 
@@ -195,6 +213,7 @@ cp .env.example .env                                 # DB URLs (edit if your DB 
 uv run python scripts/prepare_sample_data.py         # generate sample PDF/DOCX, set file dates
 uv run --env-file .env python scripts/seed_sample_db.py   # sample ops DB + read-only role
 uv run --env-file .env oc ingest                     # first run downloads the models
+uv run --env-file .env oc ontology draft             # optional: propose an ontology from the DB
 ```
 
 Run the services, each in its own terminal:
@@ -275,9 +294,9 @@ override: `OC_CONFIG`). Secrets come only from the environment:
 | `OC_EMBEDDING_PROVIDER` | `sentence-transformers` (default) or `fake` (tests/offline) |
 | `OC_ALLOWED_HOSTS` | Extra `Host` header names the services accept (default: localhost only) |
 | `OC_API_URL` | API base URL for `oc mcp` and `oc ui` |
-| `OC_LLM_PROVIDER` / `OC_LLM_MODEL` | Answer generation: `ollama`, `openai` or `none`; model name |
-| `OC_OLLAMA_URL` / `OC_OPENAI_BASE_URL` | Ollama server URL / OpenAI API URL |
-| `OPENAI_API_KEY` | OpenAI key (only with `OC_LLM_PROVIDER=openai`) |
+| `OC_LLM_PROVIDER` / `OC_LLM_MODEL` | Answers and `oc ontology draft --llm`: `ollama` (this setup), `none`, or `openai` (unused) |
+| `OC_OLLAMA_URL` / `OC_OPENAI_BASE_URL` | Ollama server URL / OpenAI API URL (unused) |
+| `OPENAI_API_KEY` | Only if you explicitly switch to `OC_LLM_PROVIDER=openai` |
 
 **Folder source.** Access comes from `_acl.yaml` files. The nearest file up the
 folder tree wins, and `files:` entries override `default:` for files in that
@@ -368,9 +387,9 @@ src/open_context/
   ui/              Gradio UI (thin client of the API)
   eval/            golden-set eval (oc eval)
   net.py           Host-header allow-lists
-config/            open_context.yaml
+config/            open_context.yaml, ontology.yaml (ontology.draft.yaml is ignored)
 sample_data/       demo users, documents with _acl.yaml, ops database seed
 eval/golden.yaml   37 golden questions (retrieval, staleness, permission)
 scripts/           sample data, sample DB seed, model warm-up
-docs/              decisions.md, eval_results.md
+docs/              decisions, handover, sample data, eval results, research answers
 ```

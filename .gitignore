@@ -18,3 +18,6 @@ sample_data/docs/**/*.docx
 /OpenContext.exe
 /OpenContext.spec
 logs/
+
+# Candidate ontology from `oc ontology draft` (review, then merge by hand)
+config/ontology.draft.yaml

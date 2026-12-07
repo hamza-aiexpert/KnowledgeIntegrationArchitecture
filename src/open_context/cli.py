@@ -4,6 +4,7 @@ Commands:
   oc init-db              create/migrate the store schema
   oc ingest [--source ID] ingest all (or one) configured sources, then rebuild the graph
   oc graph build          rebuild the knowledge graph from the index
+  oc ontology draft       propose an ontology from the configured Postgres tables
   oc watch [--interval S] [--once]  re-ingest sources when they change
   oc search --as USER Q   permission-filtered hybrid search (for manual checks)
   oc eval [--golden F] [-k N] [--json F]  run the golden eval and print a table
@@ -110,6 +111,88 @@ def cmd_graph_build(settings: Settings) -> int:
     runner = IngestRunner(settings)
     with runner.lock():
         return _graph(runner)
+
+
+def cmd_ontology_draft(
+    settings: Settings,
+    out: Path | None,
+    *,
+    force: bool,
+    profile: bool,
+    ignore_existing: bool,
+    to_stdout: bool,
+    use_llm: bool = False,
+) -> int:
+    """Write a validated candidate ontology; never apply it automatically."""
+    from open_context.core.llm import build_llm
+    from open_context.core.ontology_draft import (
+        OntologyDraftError,
+        diff_with_existing,
+        draft_from_settings,
+        write_draft,
+    )
+
+    llm = build_llm(settings.llm) if use_llm else None
+    if use_llm and llm is None:
+        print(
+            "ontology draft: --llm needs llm.provider set to ollama (local) in the config",
+            file=sys.stderr,
+        )
+        return 1
+    try:
+        try:
+            result = draft_from_settings(
+                settings,
+                profile=profile,
+                use_existing=not ignore_existing,
+                llm=llm,
+            )
+        except (OntologyDraftError, ValueError) as e:
+            print(f"ontology draft: {e}", file=sys.stderr)
+            return 1
+    finally:
+        close = getattr(llm, "close", None)
+        if close is not None:
+            close()
+
+    if to_stdout:
+        print(result.yaml_text, end="")
+    else:
+        path = out or _default_draft_path(settings)
+        try:
+            written = write_draft(result, path, force=force)
+        except OntologyDraftError as e:
+            print(f"ontology draft: {e}", file=sys.stderr)
+            return 1
+        types = len(result.data.get("types", {}))
+        relations = len(result.data.get("relations", {}))
+        mappings = len(result.data.get("mappings", []))
+        print(
+            f"ontology draft: {types} types, {relations} relations, {mappings} mappings "
+            f"from {result.tables} table(s) in {', '.join(result.sources)}"
+        )
+        if result.llm_model is not None:
+            print(f"LLM review: {result.llm_model}")
+        print(f"wrote {written} (validated; not applied)")
+        if result.existing is not None:
+            diff = diff_with_existing(result.existing, result.data)
+            if diff:
+                print("changes from the configured ontology:")
+                for line in diff:
+                    print(line)
+            else:
+                print("draft matches the configured ontology; no changes proposed")
+        print("review it, then merge into ontology.yaml or set graph.ontology to it")
+
+    for note in result.notes:
+        print(f"  note: {note}", file=sys.stderr)
+    return 0
+
+
+def _default_draft_path(settings: Settings) -> Path:
+    if settings.graph.ontology is not None:
+        return settings.graph.ontology.with_name("ontology.draft.yaml")
+    return Path("config/ontology.draft.yaml")
 
 
 def cmd_watch(config: Path | None, interval: float, once: bool) -> int:
@@ -242,6 +325,38 @@ def main(argv: list[str] | None = None) -> int:
     p_ing.add_argument("--source", default=None, help="only this source id")
     p_g = sub.add_parser("graph", help="knowledge graph commands")
     p_g.add_argument("graph_cmd", choices=["build"], help="build: rebuild from the index")
+    p_o = sub.add_parser("ontology", help="ontology commands")
+    p_o.add_argument(
+        "ontology_cmd",
+        choices=["draft"],
+        help="draft: propose an ontology from the configured source schema",
+    )
+    p_o.add_argument(
+        "--out",
+        type=Path,
+        default=None,
+        help="write here (default: ontology.draft.yaml next to graph.ontology)",
+    )
+    p_o.add_argument("--force", action="store_true", help="overwrite an existing draft")
+    p_o.add_argument(
+        "--no-profile",
+        action="store_true",
+        help="skip value sampling (no enum inference from data; faster on large tables)",
+    )
+    p_o.add_argument(
+        "--ignore-existing",
+        action="store_true",
+        help="do not reuse names, labels and relations from graph.ontology",
+    )
+    p_o.add_argument(
+        "--stdout", action="store_true", help="print the YAML instead of writing a file"
+    )
+    p_o.add_argument(
+        "--llm",
+        action="store_true",
+        help="let the configured LLM (local Ollama by default) rename and describe "
+        "existing entries; it cannot add tables, columns, types or relations",
+    )
     p_w = sub.add_parser("watch", help="re-ingest sources when they change")
     p_w.add_argument("--interval", type=float, default=30.0, help="seconds between checks")
     p_w.add_argument("--once", action="store_true", help="check once, ingest changes, exit")
@@ -291,6 +406,16 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_api(args.host, args.port)
     if args.cmd == "graph":
         return cmd_graph_build(settings)
+    if args.cmd == "ontology":
+        return cmd_ontology_draft(
+            settings,
+            args.out,
+            force=args.force,
+            profile=not args.no_profile,
+            ignore_existing=args.ignore_existing,
+            to_stdout=args.stdout,
+            use_llm=args.llm,
+        )
     if args.cmd == "watch":
         logging.getLogger("open_context.core.ingest.watch").setLevel(logging.INFO)
         return cmd_watch(args.config, args.interval, args.once)
