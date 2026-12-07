@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sys
+from pathlib import Path
 
 import pytest
 
@@ -299,6 +300,30 @@ def test_turtle_strings_are_escaped_and_read_back() -> None:
 
     note = next(t for t in schema.types if t.name == "Note")
     assert note.description == 'Says "hello" and\\or next line'
+
+
+def test_export_can_read_a_candidate_file(tmp_path: Path) -> None:
+    from open_context.cli import cmd_ontology_export
+    from open_context.core.config import Settings
+
+    settings = Settings.model_validate(
+        {
+            "database": {"url": "postgresql://unused/opencontext"},
+            "embedding": {"provider": "fake", "dim": 384},
+            "graph": {"ontology": None},
+        }
+    )
+    candidate = tmp_path / "ontology.next.yaml"
+    candidate.write_text(
+        "types:\n  Device:\n    description: A device we sell.\n", encoding="utf-8"
+    )
+    out = tmp_path / "ontology.next.owl"
+
+    assert cmd_ontology_export(settings, out, to_stdout=False, source=candidate) == 0
+
+    text = out.read_text(encoding="utf-8")
+    assert "oc:Device a owl:Class" in text
+    assert 'rdfs:comment "A device we sell."' in text
 
 
 def test_import_needs_the_optional_dependency(monkeypatch: pytest.MonkeyPatch) -> None:

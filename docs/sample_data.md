@@ -228,3 +228,6 @@ uv run --env-file .env oc ingest                          # re-ingest both sourc
 
 To use your own data, add a folder source (with `_acl.yaml` files) or a
 Postgres source under `sources:` in `config/open_context.yaml`; see the README.
+For new database tables, the ontology steps (draft, export, import, apply and
+verify as different users) are in
+[docs/ontology-exchange.md](ontology-exchange.md).

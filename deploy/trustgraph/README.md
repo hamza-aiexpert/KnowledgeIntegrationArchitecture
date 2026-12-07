@@ -62,7 +62,9 @@ simultaneously on a small machine.
 
 First iteration is manual, through the Workbench UI:
 
-1. `uv run --env-file .env oc ontology export` → `config/ontology.owl`.
+1. `uv run --env-file .env oc ontology export` → `config/ontology.owl`. For a
+   candidate draft that is not applied yet, use
+   `oc ontology export --from config/ontology.next.yaml`.
 2. In Workbench, import that Turtle file as the ontology/schema.
 3. Edit labels, comments, domains/ranges and cardinality. Keep the `oc:`
    annotations (`oc:table`, `oc:key`, `oc:labelTemplate`, `oc:alias`,
@@ -78,6 +80,10 @@ First iteration is manual, through the Workbench UI:
 Do not point `graph.ontology` at a file produced by TrustGraph directly: the
 draft path is what validates it against the source config and reports what it
 could not map.
+
+The full test loop (unit tests, unchanged round trip, a real rename, permission
+checks) and a walkthrough for new tables are in
+[`docs/ontology-exchange.md`](../../docs/ontology-exchange.md).
 
 ## What this does not do
 

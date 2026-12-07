@@ -170,6 +170,20 @@ imported by hand, and nothing at request time depends on it. See
 `deploy/trustgraph/README.md`. [Protégé](https://protege.stanford.edu) opens the
 same file offline for a visual class/property view.
 
+To test the loop — unit tests, a round trip with no edits, a real rename, and
+the permission check — and to run it on your own tables, see
+**[docs/ontology-exchange.md](docs/ontology-exchange.md)**. The short version:
+
+```bash
+uv run pytest tests/unit/test_ontology_owl.py -q
+uv run --env-file .env oc ontology export
+uv run --env-file .env oc ontology import config/ontology.owl --force   # -> "no changes proposed"
+
+# a candidate from new tables, exported before it is applied
+uv run --env-file .env oc ontology export --from config/ontology.next.yaml \
+  --out config/ontology.next.owl
+```
+
 Access follows the documents: an entity or relation is shown only if the caller
 may read **every** document it was built from, and a mention only if the caller
 may read that passage. Dave sees products but no customers; Alice sees
@@ -397,7 +411,9 @@ uv run mypy
 
 Integration tests create and drop their own databases, and the leak suites use
 canary strings. `OC_RUN_ML=1` also runs the Docling tests. CI runs everything on
-each push (`.github/workflows/ci.yml`).
+each push (`.github/workflows/ci.yml`). The OWL export/import loop is
+unit-tested; the live round trip, the rename test and the new-data walkthrough
+are in [docs/ontology-exchange.md](docs/ontology-exchange.md).
 
 ```
 src/open_context/
@@ -412,5 +428,6 @@ config/            open_context.yaml, ontology.yaml (ontology.draft.yaml is igno
 sample_data/       demo users, documents with _acl.yaml, ops database seed
 eval/golden.yaml   37 golden questions (retrieval, staleness, permission)
 scripts/           sample data, sample DB seed, model warm-up
-docs/              decisions, handover, sample data, eval results, research answers
+docs/              decisions, handover, sample data, ontology exchange, eval results,
+                   research answers
 ```

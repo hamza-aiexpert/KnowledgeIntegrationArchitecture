@@ -5,7 +5,7 @@ Commands:
   oc ingest [--source ID] ingest all (or one) configured sources, then rebuild the graph
   oc graph build          rebuild the knowledge graph from the index
   oc ontology draft       propose an ontology from the configured Postgres tables
-  oc ontology export      write the configured ontology as OWL/Turtle
+  oc ontology export      write an ontology as OWL/Turtle (--from FILE for a draft)
   oc ontology import F    merge an OWL/Turtle file into a candidate draft
   oc watch [--interval S] [--once]  re-ingest sources when they change
   oc search --as USER Q   permission-filtered hybrid search (for manual checks)
@@ -191,12 +191,18 @@ def cmd_ontology_draft(
     return 0
 
 
-def cmd_ontology_export(settings: Settings, out: Path | None, *, to_stdout: bool) -> int:
-    """Write the configured ontology as OWL/Turtle (a generated file, not applied)."""
+def cmd_ontology_export(
+    settings: Settings, out: Path | None, *, to_stdout: bool, source: Path | None = None
+) -> int:
+    """Write one ontology as OWL/Turtle (a generated file, not applied).
+
+    ``source`` lets a candidate/draft be exported before it is applied; the
+    default is the configured ``graph.ontology``.
+    """
     from open_context.core.ontology import OntologyError, load_ontology
     from open_context.core.ontology_owl import to_turtle
 
-    path = settings.graph.ontology
+    path = source or settings.graph.ontology
     if path is None:
         print("ontology export: no ontology configured (graph.ontology)", file=sys.stderr)
         return 1
@@ -452,10 +458,19 @@ def main(argv: list[str] | None = None) -> int:
         help="export format (owl: OWL/Turtle)",
     )
     p_o.add_argument(
+        "--from",
+        dest="from_",
+        type=Path,
+        metavar="FILE",
+        default=None,
+        help="export this ontology YAML instead of graph.ontology (e.g. a draft)",
+    )
+    p_o.add_argument(
         "--out",
         type=Path,
         default=None,
-        help="write here (default: ontology.draft.yaml next to graph.ontology)",
+        help="write here (export default: *.owl; draft/import default: "
+        "ontology.draft.yaml next to graph.ontology)",
     )
     p_o.add_argument("--force", action="store_true", help="overwrite an existing draft")
     p_o.add_argument(
@@ -469,7 +484,7 @@ def main(argv: list[str] | None = None) -> int:
         help="do not reuse names, labels and relations from graph.ontology",
     )
     p_o.add_argument(
-        "--stdout", action="store_true", help="print the YAML instead of writing a file"
+        "--stdout", action="store_true", help="print the result instead of writing a file"
     )
     p_o.add_argument(
         "--llm",
@@ -528,7 +543,7 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_graph_build(settings)
     if args.cmd == "ontology":
         if args.ontology_cmd == "export":
-            return cmd_ontology_export(settings, args.out, to_stdout=args.stdout)
+            return cmd_ontology_export(settings, args.out, to_stdout=args.stdout, source=args.from_)
         if args.ontology_cmd == "import":
             if args.file is None:
                 print("ontology import: pass an OWL/Turtle file", file=sys.stderr)

@@ -6,7 +6,8 @@ says so.
 
 Related documents: [README.md](../README.md) (setup and usage),
 [decisions.md](decisions.md) (53 design decisions, D1-D53),
-[eval_results.md](eval_results.md) (latest eval run).
+[ontology-exchange.md](ontology-exchange.md) (OWL export/import: testing and new
+data), [eval_results.md](eval_results.md) (latest eval run).
 
 ---
 
@@ -31,7 +32,7 @@ clients of the API; they contain no access logic.
 | Area | Status |
 |---|---|
 | Phase 1 slices 1–9 | Built and committed locally (9 slice commits, then the graph, watch, drafting and docs changes) |
-| Tests | 482 collected: 480 pass, 2 skipped (Docling tests, opt-in with `OC_RUN_ML=1`) |
+| Tests | 483 collected: 481 pass, 2 skipped (Docling tests, opt-in with `OC_RUN_ML=1`) |
 | Lint / format / types | `ruff check`, `ruff format --check`, `mypy --strict`: clean |
 | Eval (real model) | 37/37 cases, hit@5 27/27, MRR 0.948, **0 permission violations** |
 | uv (non-Docker) path | Run live: API, MCP over streamable HTTP, UI, ingest, eval |
@@ -246,7 +247,7 @@ API errors become generic tool errors ("not found", "invalid request",
 | `oc ingest` | `--source ID`; rebuilds the graph afterwards if an ontology is configured |
 | `oc graph build` | Rebuild the knowledge graph from the index; prints counts and skipped rows |
 | `oc ontology draft` | `--out FILE`, `--force`, `--no-profile`, `--ignore-existing`, `--stdout`, `--llm`; write a validated candidate ontology, never applied |
-| `oc ontology export` | `--out FILE`, `--stdout`; write the configured ontology as OWL/Turtle (no extra dependency) |
+| `oc ontology export` | `--out FILE`, `--stdout`, `--from FILE`; write an ontology (by default `graph.ontology`) as OWL/Turtle (no extra dependency) |
 | `oc ontology import FILE` | `--out FILE`, `--force`, `--no-profile`, `--ignore-existing`, `--stdout`; merge OWL/Turtle into a candidate draft (needs `--extra trustgraph`) |
 | `oc watch` | `--interval S` (default 30), `--once`; re-ingest sources that changed, then rebuild the graph |
 | `oc search --as USER QUERY` | `-k` |
@@ -378,7 +379,7 @@ Sample data:
 | 3 | Every result has source, freshness and citation in the API, MCP and UI | Met | `SearchHit` requires `citation` and `freshness`; `test_every_hit_has_source_freshness_and_citation` (API), `test_search_returns_citations_and_freshness` (MCP), `test_stale_badge_and_citation_rendered` (UI) |
 | 4 | Switching the demo identity in the UI changes results for the same query | Met | `tests/ui/test_ui.py::test_switching_identity_changes_results`; checked live (Alice: 2 hidden; Bob: *Salary Bands 2026* first) |
 | 5 | Eval runs with one command and prints a table | Met | `oc eval`; `tests/eval/test_eval.py::test_oc_eval_prints_a_table_and_sets_the_exit_code`; `docs/eval_results.md` |
-| 6 | Tests, lint and type-check pass | Met locally | 480 passed, 2 skipped; ruff and mypy clean. CI has never run (no remote). |
+| 6 | Tests, lint and type-check pass | Met locally | 481 passed, 2 skipped; ruff and mypy clean. CI has never run (no remote). |
 
 ## 11. Known limitations and gaps
 
@@ -404,6 +405,8 @@ Sample data:
   `oc ontology export`/`import` (D53) exchange that vocabulary as OWL/Turtle with
   TrustGraph or Protégé; the exchange is one-way and manual, OWL cannot carry
   keys, label templates or row mappings, and the graph/ACL path is unchanged.
+  Testing steps (unit, live round trip, rename, permissions) and a walkthrough
+  for new tables are in [ontology-exchange.md](ontology-exchange.md).
   Databases ingested before this change need `oc ingest` again (the graph
   build reports rows without stored values).
 - **Full re-ingest:** every run (manual or by `oc watch`) re-parses and re-embeds the whole source, so cost
