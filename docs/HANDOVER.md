@@ -5,7 +5,7 @@ exists in this repository. Where something was not built or not verified, it
 says so.
 
 Related documents: [README.md](../README.md) (setup and usage),
-[decisions.md](decisions.md) (52 design decisions, D1-D52),
+[decisions.md](decisions.md) (53 design decisions, D1-D53),
 [eval_results.md](eval_results.md) (latest eval run).
 
 ---
@@ -31,7 +31,7 @@ clients of the API; they contain no access logic.
 | Area | Status |
 |---|---|
 | Phase 1 slices 1–9 | Built and committed locally (9 slice commits, then the graph, watch, drafting and docs changes) |
-| Tests | 470 collected: 468 pass, 2 skipped (Docling tests, opt-in with `OC_RUN_ML=1`) |
+| Tests | 482 collected: 480 pass, 2 skipped (Docling tests, opt-in with `OC_RUN_ML=1`) |
 | Lint / format / types | `ruff check`, `ruff format --check`, `mypy --strict`: clean |
 | Eval (real model) | 37/37 cases, hit@5 27/27, MRR 0.948, **0 permission violations** |
 | uv (non-Docker) path | Run live: API, MCP over streamable HTTP, UI, ingest, eval |
@@ -40,6 +40,7 @@ clients of the API; they contain no access logic.
 | Ontology and knowledge graph (added after Phase 1) | Built (D47–D49): YAML ontology, graph built at ingest, permission-filtered API/MCP/UI. Run live on the sample data (14 entities, 7 relations, 13 mentions, 0 issues) |
 | Automatic re-ingest (added after Phase 1) | Built (D50): `oc watch` re-ingests a source when its files, rows or config change, and rebuilds the graph; started by the launcher |
 | Ontology drafts (added after Phase 1) | Built (D51, D52): `oc ontology draft` introspects the configured Postgres tables and writes a validated candidate YAML; never applied automatically. `--llm` adds an optional local-Ollama naming/description review |
+| OWL/Turtle exchange (added after Phase 1) | Built (D53): `oc ontology export` writes OWL/Turtle for TrustGraph/Protégé; `oc ontology import` merges an edited file into a candidate draft. Import needs the optional `trustgraph` extra; nothing at request time depends on TrustGraph |
 | LLM answers (added after Phase 1) | Built (D44, D46): local Ollama for answers and the optional ontology review; OpenAI is not configured. Run live against Ollama `qwen2.5:7b` |
 
 ## 3. Architecture
@@ -104,11 +105,13 @@ src/open_context/
     ingest/              chunker, pipeline
     ontology.py          ontology model, validation against the source config
     ontology_draft.py    schema introspection, candidate generation, optional LLM review
+    ontology_owl.py      OWL/Turtle export (dependency-free) and merge-back import
     graph/               graph builder and permission-aware reader
     retrieval/           hybrid search, document reader, source status
     store/               db pool, PgStore, SQL migrations 001–004
 config/open_context.yaml   the main config file
 config/ontology.yaml       entity types, relations and table mappings
+deploy/trustgraph/         README for the optional external TrustGraph stack (not in compose)
 sample_data/               users.yaml, docs/ (+ _acl.yaml), postgres/seed.sql, modified_dates.yaml
 eval/golden.yaml           37 golden cases
 scripts/                   prepare_sample_data.py, seed_sample_db.py, warm_models.py
@@ -243,6 +246,8 @@ API errors become generic tool errors ("not found", "invalid request",
 | `oc ingest` | `--source ID`; rebuilds the graph afterwards if an ontology is configured |
 | `oc graph build` | Rebuild the knowledge graph from the index; prints counts and skipped rows |
 | `oc ontology draft` | `--out FILE`, `--force`, `--no-profile`, `--ignore-existing`, `--stdout`, `--llm`; write a validated candidate ontology, never applied |
+| `oc ontology export` | `--out FILE`, `--stdout`; write the configured ontology as OWL/Turtle (no extra dependency) |
+| `oc ontology import FILE` | `--out FILE`, `--force`, `--no-profile`, `--ignore-existing`, `--stdout`; merge OWL/Turtle into a candidate draft (needs `--extra trustgraph`) |
 | `oc watch` | `--interval S` (default 30), `--once`; re-ingest sources that changed, then rebuild the graph |
 | `oc search --as USER QUERY` | `-k` |
 | `oc eval` | `--golden`, `-k`, `--json FILE`, `--min-hit-rate X`; exit 1 on any violation or error |
@@ -312,6 +317,8 @@ The full steps are in the README. In short:
 - **uv (verified):** `uv sync --extra ml`, then copy `.env.example` to `.env`,
   then `prepare_sample_data.py`, then `seed_sample_db.py`, then `oc ingest`.
   Then `oc api`, `oc mcp --transport streamable-http` and `oc ui`.
+  For `oc ontology import`, add the optional exchange dependency:
+  `uv sync --extra ml --extra trustgraph`.
 - **Docker (not yet verified end to end):** `docker compose up -d --build`,
   then `docker compose run --rm ingest`, and `docker compose run --rm eval`.
   - The compose services are `db`, `setup` (seeds the sample DB and runs
@@ -371,7 +378,7 @@ Sample data:
 | 3 | Every result has source, freshness and citation in the API, MCP and UI | Met | `SearchHit` requires `citation` and `freshness`; `test_every_hit_has_source_freshness_and_citation` (API), `test_search_returns_citations_and_freshness` (MCP), `test_stale_badge_and_citation_rendered` (UI) |
 | 4 | Switching the demo identity in the UI changes results for the same query | Met | `tests/ui/test_ui.py::test_switching_identity_changes_results`; checked live (Alice: 2 hidden; Bob: *Salary Bands 2026* first) |
 | 5 | Eval runs with one command and prints a table | Met | `oc eval`; `tests/eval/test_eval.py::test_oc_eval_prints_a_table_and_sets_the_exit_code`; `docs/eval_results.md` |
-| 6 | Tests, lint and type-check pass | Met locally | 468 passed, 2 skipped; ruff and mypy clean. CI has never run (no remote). |
+| 6 | Tests, lint and type-check pass | Met locally | 480 passed, 2 skipped; ruff and mypy clean. CI has never run (no remote). |
 
 ## 11. Known limitations and gaps
 
@@ -394,6 +401,9 @@ Sample data:
   `oc ontology draft` proposes one from the table schema (D51), with an optional
   local-LLM naming/description review (D52), but it is written to a candidate
   file that nothing loads automatically.
+  `oc ontology export`/`import` (D53) exchange that vocabulary as OWL/Turtle with
+  TrustGraph or Protégé; the exchange is one-way and manual, OWL cannot carry
+  keys, label templates or row mappings, and the graph/ACL path is unchanged.
   Databases ingested before this change need `oc ingest` again (the graph
   build reports rows without stored values).
 - **Full re-ingest:** every run (manual or by `oc watch`) re-parses and re-embeds the whole source, so cost

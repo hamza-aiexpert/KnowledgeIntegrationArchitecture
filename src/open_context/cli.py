@@ -5,6 +5,8 @@ Commands:
   oc ingest [--source ID] ingest all (or one) configured sources, then rebuild the graph
   oc graph build          rebuild the knowledge graph from the index
   oc ontology draft       propose an ontology from the configured Postgres tables
+  oc ontology export      write the configured ontology as OWL/Turtle
+  oc ontology import F    merge an OWL/Turtle file into a candidate draft
   oc watch [--interval S] [--once]  re-ingest sources when they change
   oc search --as USER Q   permission-filtered hybrid search (for manual checks)
   oc eval [--golden F] [-k N] [--json F]  run the golden eval and print a table
@@ -189,6 +191,110 @@ def cmd_ontology_draft(
     return 0
 
 
+def cmd_ontology_export(settings: Settings, out: Path | None, *, to_stdout: bool) -> int:
+    """Write the configured ontology as OWL/Turtle (a generated file, not applied)."""
+    from open_context.core.ontology import OntologyError, load_ontology
+    from open_context.core.ontology_owl import to_turtle
+
+    path = settings.graph.ontology
+    if path is None:
+        print("ontology export: no ontology configured (graph.ontology)", file=sys.stderr)
+        return 1
+    try:
+        ontology = load_ontology(path, settings)
+    except OntologyError as e:
+        print(f"ontology export: {e}", file=sys.stderr)
+        return 1
+    text = to_turtle(ontology)
+    if to_stdout:
+        print(text, end="")
+        return 0
+    target = out or path.with_suffix(".owl")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(text, encoding="utf-8", newline="\n")
+    print(
+        f"ontology export: {len(ontology.types)} types, {len(ontology.relations)} relations "
+        f"-> {target}"
+    )
+    print("import it into TrustGraph Workbench (OWL/Turtle); mappings stay in the YAML")
+    return 0
+
+
+def cmd_ontology_import(
+    settings: Settings,
+    file: Path,
+    out: Path | None,
+    *,
+    force: bool,
+    profile: bool,
+    ignore_existing: bool,
+    to_stdout: bool,
+) -> int:
+    """Merge an OWL/Turtle vocabulary into a draft; never apply it."""
+    from open_context.core.ontology import Ontology
+    from open_context.core.ontology_draft import (
+        OntologyDraftError,
+        diff_with_existing,
+        draft_from_settings,
+        render_draft,
+        write_draft,
+    )
+    from open_context.core.ontology_owl import OwlError, from_turtle, merge_into_draft
+
+    try:
+        text = file.read_text(encoding="utf-8")
+    except OSError as e:
+        print(f"ontology import: cannot read {file} ({type(e).__name__})", file=sys.stderr)
+        return 1
+    try:
+        owl = from_turtle(text)
+    except OwlError as e:
+        print(f"ontology import: {e}", file=sys.stderr)
+        return 1
+    try:
+        result = draft_from_settings(settings, profile=profile, use_existing=not ignore_existing)
+        data, notes = merge_into_draft(result.data, owl)
+        Ontology.model_validate(data).check_sources(settings)
+    except (OntologyDraftError, OwlError, ValueError) as e:
+        print(f"ontology import: {e}", file=sys.stderr)
+        return 1
+
+    result.data = data
+    result.notes.extend(notes)
+    result.yaml_text = render_draft(data, origin="oc ontology import (OWL/Turtle)")
+
+    if to_stdout:
+        print(result.yaml_text, end="")
+    else:
+        path = out or _default_draft_path(settings)
+        try:
+            written = write_draft(result, path, force=force)
+        except OntologyDraftError as e:
+            print(f"ontology import: {e}", file=sys.stderr)
+            return 1
+        types = len(result.data.get("types", {}))
+        relations = len(result.data.get("relations", {}))
+        mappings = len(result.data.get("mappings", []))
+        print(
+            f"ontology import: {types} types, {relations} relations, {mappings} mappings "
+            f"from {result.tables} table(s) in {', '.join(result.sources)}"
+        )
+        print(f"wrote {written} (validated; not applied)")
+        if result.existing is not None:
+            diff = diff_with_existing(result.existing, result.data)
+            if diff:
+                print("changes from the configured ontology:")
+                for line in diff:
+                    print(line)
+            else:
+                print("import matches the configured ontology; no changes proposed")
+        print("review it, then merge into ontology.yaml or set graph.ontology to it")
+
+    for note in result.notes:
+        print(f"  note: {note}", file=sys.stderr)
+    return 0
+
+
 def _default_draft_path(settings: Settings) -> Path:
     if settings.graph.ontology is not None:
         return settings.graph.ontology.with_name("ontology.draft.yaml")
@@ -328,8 +434,22 @@ def main(argv: list[str] | None = None) -> int:
     p_o = sub.add_parser("ontology", help="ontology commands")
     p_o.add_argument(
         "ontology_cmd",
-        choices=["draft"],
-        help="draft: propose an ontology from the configured source schema",
+        choices=["draft", "export", "import"],
+        help="draft: propose from the source schema; export: write OWL/Turtle; "
+        "import: merge an OWL/Turtle file into a draft",
+    )
+    p_o.add_argument(
+        "file",
+        nargs="?",
+        type=Path,
+        default=None,
+        help="OWL/Turtle file to import",
+    )
+    p_o.add_argument(
+        "--format",
+        choices=["owl"],
+        default=None,
+        help="export format (owl: OWL/Turtle)",
     )
     p_o.add_argument(
         "--out",
@@ -407,6 +527,21 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "graph":
         return cmd_graph_build(settings)
     if args.cmd == "ontology":
+        if args.ontology_cmd == "export":
+            return cmd_ontology_export(settings, args.out, to_stdout=args.stdout)
+        if args.ontology_cmd == "import":
+            if args.file is None:
+                print("ontology import: pass an OWL/Turtle file", file=sys.stderr)
+                return 1
+            return cmd_ontology_import(
+                settings,
+                args.file,
+                args.out,
+                force=args.force,
+                profile=not args.no_profile,
+                ignore_existing=args.ignore_existing,
+                to_stdout=args.stdout,
+            )
         return cmd_ontology_draft(
             settings,
             args.out,

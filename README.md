@@ -9,8 +9,8 @@ not see ever leaves the server.
 
 Status: **Phase 1** (folder and PostgreSQL sources, hybrid search, permissions,
 audit, feedback, MCP, API, UI, eval) plus the knowledge graph, source watching,
-local-LLM answers and ontology drafting (with an optional local-LLM review)
-added after it. Design decisions:
+local-LLM answers and ontology drafting (with an optional local-LLM review and
+OWL/Turtle exchange for TrustGraph) added after it. Design decisions:
 [docs/decisions.md](docs/decisions.md).
 Latest eval: [docs/eval_results.md](docs/eval_results.md).
 
@@ -148,6 +148,27 @@ uv run --env-file .env oc ontology draft                  # candidate next to on
 uv run --env-file .env oc ontology draft --llm            # + local Ollama naming/descriptions
 uv run --env-file .env oc ontology draft --ignore-existing --stdout   # schema only, to the terminal
 ```
+
+#### Edit the ontology in TrustGraph (optional, one-way for now)
+
+`oc ontology export` writes the configured ontology as OWL/Turtle for the
+[TrustGraph](https://trustgraph.ai) Workbench, and `oc ontology import` merges an
+edited Turtle file back into a **candidate draft**:
+
+```bash
+uv run --env-file .env oc ontology export              # config/ontology.owl (generated)
+uv run --env-file .env oc ontology import edited.ttl   # -> ontology.draft.yaml, never applied
+```
+
+Export needs nothing extra; import needs `uv sync --extra trustgraph` (rdflib).
+Mappings, keys, label templates, aliases and mention types have no OWL
+equivalent, so they travel as `oc:` annotations and the database draft still
+decides which rows become entities. A class with no matching table, or a
+relation with no mapping, is reported in the notes and ignored — it could not
+build entities. TrustGraph itself is not part of the stack: the OWL file is
+imported by hand, and nothing at request time depends on it. See
+`deploy/trustgraph/README.md`. [Protégé](https://protege.stanford.edu) opens the
+same file offline for a visual class/property view.
 
 Access follows the documents: an entity or relation is shown only if the caller
 may read **every** document it was built from, and a mention only if the caller
