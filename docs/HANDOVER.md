@@ -1,8 +1,8 @@
 # Open Context: MVP handover (Phase 1)
 
-State as of 2026-12-07, commit `5877292` plus the changes committed with this
-document. Everything below describes code that exists in this repository. Where
-something was not built or not verified, it says so.
+State as of 2026-12-07, commit `d679177`. Everything below describes code that
+exists in this repository. Where something was not built or not verified, it
+says so.
 
 Related documents: [README.md](../README.md) (setup and usage),
 [decisions.md](decisions.md) (52 design decisions, D1-D52),
@@ -30,7 +30,7 @@ clients of the API; they contain no access logic.
 
 | Area | Status |
 |---|---|
-| Phase 1 slices 1–9 | Built and committed locally (9 commits, one per slice) |
+| Phase 1 slices 1–9 | Built and committed locally (9 slice commits, then the graph, watch, drafting and docs changes) |
 | Tests | 470 collected: 468 pass, 2 skipped (Docling tests, opt-in with `OC_RUN_ML=1`) |
 | Lint / format / types | `ruff check`, `ruff format --check`, `mypy --strict`: clean |
 | Eval (real model) | 37/37 cases, hit@5 27/27, MRR 0.948, **0 permission violations** |

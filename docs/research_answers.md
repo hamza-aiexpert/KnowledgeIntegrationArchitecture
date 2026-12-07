@@ -226,7 +226,7 @@ Versions and the dependency list are in `pyproject.toml`.
 | **User interface** | Gradio | Search, Answer with LLM, document view, feedback (mounted on FastAPI) | Apache 2.0 |
 | **LLM runtime (local)** | Ollama | Serves the local model over `/api/chat` | MIT |
 | **LLM model (local)** | Qwen2.5 (`7b` default, `1.5b` on slow machines) | Writes cited answers from permitted passages; optionally names/describes an ontology draft from schema metadata | Apache 2.0 |
-| **LLM (optional, hosted)** | OpenAI API (`gpt-4.1-mini`) | Second provider. **Not open source**; permitted passages leave the machine. | Proprietary |
+| **LLM (alternative, not configured)** | OpenAI API (`gpt-4.1-mini`) | Second provider kept in the code for a later phase. **Not open source**; if selected, permitted passages would leave the machine. Not configured here. | Proprietary |
 | **Containers** | Docker Engine / Compose, image `pgvector/pgvector:pg17` | Database and app images | Apache 2.0 |
 | **Packaging** | uv, hatchling | Environments, lock file, build | MIT, Apache 2.0 / MIT |
 | **Testing** | pytest | Unit, integration, permission, API, MCP, UI and eval tests | MIT |
