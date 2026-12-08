@@ -40,7 +40,7 @@ never touches the configured ontology.
 | Area | Status |
 |---|---|
 | Phase 1 slices 1–9 | Built and committed locally (9 slice commits, then the graph, watch, drafting and docs changes) |
-| Tests | 498 collected (491 + 7 UI ontology/proposal tests); 199 pass and 299 skip here (no test DB); with the test DB set, 495 pass and the 3 Docling tests skip (expected; not re-run in this environment) |
+| Tests | 498 collected: 495 pass, 3 skipped (Docling tests, opt-in with `OC_RUN_ML=1`); run on 2026-12-08 with the test database |
 | Lint / format / types | `ruff check`, `ruff format --check`, `mypy --strict`: clean |
 | Eval (real model) | 37/37 cases, hit@5 27/27, MRR 0.948, **0 permission violations** |
 | uv (non-Docker) path | Run live: API, MCP over streamable HTTP, UI, ingest, eval |
@@ -429,7 +429,7 @@ Sample data:
 | 3 | Every result has source, freshness and citation in the API, MCP and UI | Met | `SearchHit` requires `citation` and `freshness`; `test_every_hit_has_source_freshness_and_citation` (API), `test_search_returns_citations_and_freshness` (MCP), `test_stale_badge_and_citation_rendered` (UI) |
 | 4 | Switching the demo identity in the UI changes results for the same query | Met | `tests/ui/test_ui.py::test_switching_identity_changes_results`; checked live (Alice: 2 hidden; Bob: *Salary Bands 2026* first) |
 | 5 | Eval runs with one command and prints a table | Met | `oc eval`; `tests/eval/test_eval.py::test_oc_eval_prints_a_table_and_sets_the_exit_code`; `docs/eval_results.md` |
-| 6 | Tests, lint and type-check pass | Met locally | 481 passed, 2 skipped; ruff and mypy clean. CI has never run (no remote). |
+| 6 | Tests, lint and type-check pass | Met locally | 495 passed, 3 skipped; ruff and mypy clean. CI has never run (no remote). |
 
 ## 11. Known limitations and gaps
 
