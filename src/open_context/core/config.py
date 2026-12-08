@@ -122,11 +122,27 @@ class IdentityConfig(BaseModel):
     directory: Path = Path("users.yaml")
 
 
+class ProposalConfig(BaseModel):
+    """Candidate ontology proposals from new document chunks (local Ollama).
+
+    ``enabled`` makes ``oc watch`` run a proposal after a re-ingest. The draft is
+    validated and written, never applied. Document text is sent only to a local
+    Ollama server.
+    """
+
+    enabled: bool = False
+    max_chunks: Annotated[int, Field(ge=1, le=500)] = 40
+    max_chars: Annotated[int, Field(ge=1000, le=200_000)] = 20_000
+    out: Path | None = None
+    """Candidate file. None: ``ontology.proposed.yaml`` next to ``ontology``."""
+
+
 class GraphConfig(BaseModel):
     """Knowledge graph built from ingested rows (see ``core/ontology.py``)."""
 
     ontology: Path | None = None
     """Ontology file. None: no graph (the graph tools return nothing)."""
+    proposal: ProposalConfig = Field(default_factory=ProposalConfig)
 
 
 class FolderSourceConfig(BaseModel):
@@ -304,6 +320,8 @@ def load_settings(path: Path | None = None) -> Settings:
     settings.identity.directory = _resolve(base, settings.identity.directory)
     if settings.graph.ontology is not None:
         settings.graph.ontology = _resolve(base, settings.graph.ontology)
+    if settings.graph.proposal.out is not None:
+        settings.graph.proposal.out = _resolve(base, settings.graph.proposal.out)
     for s in settings.sources:
         if isinstance(s, FolderSourceConfig):
             s.path = _resolve(base, s.path)

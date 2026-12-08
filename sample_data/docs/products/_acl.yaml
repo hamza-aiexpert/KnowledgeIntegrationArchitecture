@@ -1,0 +1,3 @@
+default: [group:engineering, group:all-staff]
+files:
+  field_service_contractor_guide.pdf: [group:engineering, group:contractors]

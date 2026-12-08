@@ -5,6 +5,7 @@ Commands:
   oc ingest [--source ID] ingest all (or one) configured sources, then rebuild the graph
   oc graph build          rebuild the knowledge graph from the index
   oc ontology draft       propose an ontology from the configured Postgres tables
+  oc ontology propose     propose new types/relations from new chunks (local Ollama)
   oc ontology export      write an ontology as OWL/Turtle (--from FILE for a draft)
   oc ontology import F    merge an OWL/Turtle file into a candidate draft
   oc watch [--interval S] [--once]  re-ingest sources when they change
@@ -191,6 +192,72 @@ def cmd_ontology_draft(
     return 0
 
 
+def cmd_ontology_propose(
+    settings: Settings,
+    out: Path | None,
+    *,
+    force: bool,
+    max_chunks: int | None,
+    max_chars: int | None,
+    include_all: bool,
+) -> int:
+    """Ask the local Ollama model for new types/relations from new chunks.
+
+    Writes a validated candidate YAML and never applies it.
+    """
+    from open_context.core.ontology_propose import (
+        OntologyProposalError,
+        build_proposal_llm,
+        diff_with_existing,
+        propose_from_settings,
+    )
+
+    try:
+        llm = build_proposal_llm(settings)
+    except OntologyProposalError as e:
+        print(f"ontology propose: {e}", file=sys.stderr)
+        return 1
+    if llm is None:
+        print("ontology propose: llm.provider is off", file=sys.stderr)
+        return 1
+    try:
+        result = propose_from_settings(
+            settings,
+            llm,
+            out=out,
+            force=force,
+            max_chunks=max_chunks,
+            max_chars=max_chars,
+            include_all=include_all,
+        )
+    except (OntologyProposalError, ValueError) as e:
+        print(f"ontology propose: {e}", file=sys.stderr)
+        return 1
+    finally:
+        close = getattr(llm, "close", None)
+        if close is not None:
+            close()
+
+    print(
+        f"ontology propose: {len(result.types_added)} type(s), "
+        f"{len(result.relations_added)} relation(s) from {result.chunks_sent} chunk(s) "
+        f"({result.llm_model})"
+    )
+    if result.written is not None:
+        print(f"wrote {result.written} (validated; not applied)")
+        diff = diff_with_existing(result.existing, result.data)
+        if diff:
+            print("changes from the configured ontology:")
+            for line in diff:
+                print(line)
+        print("review it, then merge into ontology.yaml or set graph.ontology to it")
+    else:
+        print("no additions proposed; nothing written")
+    for note in result.notes:
+        print(f"  note: {note}", file=sys.stderr)
+    return 0
+
+
 def cmd_ontology_export(
     settings: Settings, out: Path | None, *, to_stdout: bool, source: Path | None = None
 ) -> int:
@@ -321,6 +388,19 @@ def cmd_watch(config: Path | None, interval: float, once: bool) -> int:
         if result.graph_error:
             print(f"graph: {result.graph_error}", file=sys.stderr)
             rc = 1
+        if result.proposal is not None:
+            p = result.proposal
+            if p.written is not None:
+                print(
+                    f"ontology proposal: {len(p.types_added)} type(s), "
+                    f"{len(p.relations_added)} relation(s) from {p.chunks_sent} chunk(s) "
+                    f"-> {p.written} (not applied)"
+                )
+            else:
+                print(f"ontology proposal: no additions from {p.chunks_sent} chunk(s)")
+        if result.proposal_error:
+            print(f"ontology proposal: {result.proposal_error}", file=sys.stderr)
+            rc = 1
         if not result.ingested and result.graph is None and not result.graph_error:
             print("no changes")
         return rc
@@ -440,9 +520,10 @@ def main(argv: list[str] | None = None) -> int:
     p_o = sub.add_parser("ontology", help="ontology commands")
     p_o.add_argument(
         "ontology_cmd",
-        choices=["draft", "export", "import"],
-        help="draft: propose from the source schema; export: write OWL/Turtle; "
-        "import: merge an OWL/Turtle file into a draft",
+        choices=["draft", "propose", "export", "import"],
+        help="draft: propose from the source schema; propose: new types from new "
+        "documents with local Ollama; export: write OWL/Turtle; import: merge an "
+        "OWL/Turtle file into a draft",
     )
     p_o.add_argument(
         "file",
@@ -492,6 +573,23 @@ def main(argv: list[str] | None = None) -> int:
         help="let the configured LLM (local Ollama by default) rename and describe "
         "existing entries; it cannot add tables, columns, types or relations",
     )
+    p_o.add_argument(
+        "--max-chunks",
+        type=int,
+        default=None,
+        help="propose: at most this many new chunks per run (config default 40)",
+    )
+    p_o.add_argument(
+        "--max-chars",
+        type=int,
+        default=None,
+        help="propose: at most this many characters of new text per run (default 20000)",
+    )
+    p_o.add_argument(
+        "--all",
+        action="store_true",
+        help="propose: read all chunks, ignoring what was already proposed",
+    )
     p_w = sub.add_parser("watch", help="re-ingest sources when they change")
     p_w.add_argument("--interval", type=float, default=30.0, help="seconds between checks")
     p_w.add_argument("--once", action="store_true", help="check once, ingest changes, exit")
@@ -520,10 +618,10 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "mcp":  # needs no database settings: it only talks to the API
         logging.basicConfig(level=logging.WARNING, stream=sys.stderr)
         return cmd_mcp(args.transport, args.api_url, args.host, args.port)
-    if args.cmd == "ui":  # likewise: a thin client of the API
+    if args.cmd == "ui":  # reads the API for data; settings only power the propose button
         from open_context.ui.app import run as run_ui
 
-        run_ui(args.api_url, args.host, args.port)
+        run_ui(args.api_url, args.host, args.port, settings=load_settings(args.config))
         return 0
 
     logging.basicConfig(
@@ -544,6 +642,15 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "ontology":
         if args.ontology_cmd == "export":
             return cmd_ontology_export(settings, args.out, to_stdout=args.stdout, source=args.from_)
+        if args.ontology_cmd == "propose":
+            return cmd_ontology_propose(
+                settings,
+                args.out,
+                force=args.force,
+                max_chunks=args.max_chunks,
+                max_chars=args.max_chars,
+                include_all=args.all,
+            )
         if args.ontology_cmd == "import":
             if args.file is None:
                 print("ontology import: pass an OWL/Turtle file", file=sys.stderr)

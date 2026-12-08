@@ -9,7 +9,7 @@ There are two sources, ingested with `oc ingest`:
 
 | Source | Kind | What | Documents | Stale after |
 |---|---|---|---|---|
-| `company-docs` | folder | `sample_data/docs/`: Markdown, text, PDF, DOCX | 22 | 365 days |
+| `company-docs` | folder | `sample_data/docs/`: Markdown, text, PDF, DOCX, XLSX | 22 | 365 days |
 | `ops-db` | postgres | Database `oc_sample_ops` (seed: `sample_data/postgres/seed.sql`) | 17 (13 rows + 4 table-schema documents) | 365 days |
 
 Configuration: `config/open_context.yaml`.

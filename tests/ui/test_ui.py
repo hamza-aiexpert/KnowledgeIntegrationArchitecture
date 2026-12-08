@@ -9,6 +9,7 @@ import json
 from collections.abc import Iterator
 from datetime import UTC, datetime
 from html import escape
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -27,10 +28,15 @@ from open_context.core.models import (
     EntitySummary,
     EntityView,
     Freshness,
+    GraphRelationInfo,
+    GraphSchema,
     GraphSource,
+    GraphTypeInfo,
     Location,
     SearchHit,
 )
+from open_context.core.ontology import Ontology
+from open_context.core.ontology_propose import OntologyProposalError, ProposalResult
 from open_context.core.service import ContextService
 from open_context.ui import views
 from open_context.ui.app import build_ui
@@ -189,6 +195,18 @@ def test_views_require_identity(ui: tuple[OpenContextClient, Recorder]) -> None:
     assert views.run_search(client, None, "x", 5).status == "Select a demo identity first."
     assert views.sources_rows(client, None)[0] == []
     assert rec.bodies == []  # nothing was even requested
+
+
+def test_views_tolerate_untouched_widgets(ui: tuple[OpenContextClient, Recorder]) -> None:
+    """Gradio passes None for a textbox the user has not filled in yet."""
+    client, rec = ui
+    assert views.run_search(client, "alice", None, 5).status == "Type a question or keywords."
+    assert views.run_answer(client, "alice", None, 5).status == "Type a question."
+    assert (
+        views.run_entity_search(client, "alice", None).status
+        == "Type part of a name, e.g. Kestrel or Polder."
+    )
+    assert rec.bodies == []  # rejected before any request
 
 
 def test_build_ui_smoke(ui: tuple[OpenContextClient, Recorder]) -> None:
@@ -355,3 +373,140 @@ def test_render_entity_escapes_every_field() -> None:
     out = views.render_entity(view)
     assert "<script>" not in out and escape(bad) in out
     assert "2 mentions hidden" in out and "relations hidden" not in out
+
+
+# -- ontology graph and proposal ----------------------------------------------------
+
+
+def _schema() -> GraphSchema:
+    return GraphSchema(
+        types=[
+            GraphTypeInfo(
+                name="Customer",
+                description="<b>A customer</b>",
+                properties=["region", "tier"],
+                visible_entities=3,
+            ),
+            GraphTypeInfo(name="Person", description="", properties=[], visible_entities=1),
+            GraphTypeInfo(
+                name="Contract", description="", properties=["end_date"], visible_entities=2
+            ),
+        ],
+        relations=[
+            GraphRelationInfo(
+                name="account_manager",
+                description="",
+                domain="Customer",
+                range="Person",
+                cardinality="one",
+            ),
+            GraphRelationInfo(
+                name="contract_with",
+                description="",
+                domain="Contract",
+                range="Customer",
+                cardinality="many",
+            ),
+        ],
+    )
+
+
+def test_render_ontology_svg_shows_types_and_relations() -> None:
+    svg = views.render_ontology_svg(_schema())
+    assert svg.count("<rect") == 3
+    assert "Customer" in svg and "Contract" in svg
+    assert "account_manager (one)" in svg and "contract_with" in svg
+    assert "3 entities · 2 props" in svg and "1 entity · 0 props" in svg
+    assert "oc-onto-arrow" in svg  # arrow marker
+
+
+def test_render_ontology_svg_escapes_and_handles_empty() -> None:
+    svg = views.render_ontology_svg(_schema())
+    assert "<b>" not in svg and "&lt;b&gt;A customer&lt;/b&gt;" in svg
+    empty = views.render_ontology_svg(GraphSchema(types=[], relations=[]))
+    assert "No entity types are visible" in empty and "<svg" not in empty
+
+
+def test_render_ontology_svg_skips_relations_with_missing_endpoints() -> None:
+    schema = _schema()
+    schema.relations.append(
+        GraphRelationInfo(
+            name="orphan_rel",
+            description="",
+            domain="Customer",
+            range="Supplier",
+            cardinality="many",
+        )
+    )
+    svg = views.render_ontology_svg(schema)
+    assert "orphan_rel" not in svg and "account_manager (one)" in svg
+
+
+def test_ontology_schema_view(ui: tuple[OpenContextClient, Recorder]) -> None:
+    client, rec = ui
+    assert views.run_ontology_schema(client, None).status == "Select a demo identity first."
+    assert rec.bodies == []
+    view = views.run_ontology_schema(client, "alice")
+    assert "No entity types are visible" in view.status
+    assert "No entity types are visible" in view.html
+
+
+def _proposal(*, types: list[str], relations: list[str], chunks: int) -> ProposalResult:
+    return ProposalResult(
+        data={"types": {"Customer": {}}},
+        notes=["<script>alert(1)</script> note"],
+        existing=Ontology.model_validate({"types": {"Customer": {}}}),
+        yaml_text="",
+        written=Path("config/ontology.proposed.yaml") if types or relations else None,
+        types_added=types,
+        relations_added=relations,
+        chunks_sent=chunks,
+        llm_model="qwen2.5:7b",
+    )
+
+
+def test_run_proposal_formats_the_candidate() -> None:
+    view = views.run_proposal(
+        lambda **_kw: _proposal(types=["Supplier"], relations=["supplies"], chunks=3)
+    )
+    assert "1 type(s), 1 relation(s)" in view.html and "3 new chunks" in view.html
+    assert "<code>Supplier</code>" in view.html and "<code>supplies</code>" in view.html
+    assert "not applied" in view.html and "ontology.proposed.yaml" in view.html
+    assert "<script>" not in view.html and "&lt;script&gt;" in view.html
+    assert view.status.startswith("Proposal done")
+
+
+def test_run_proposal_no_additions_and_errors() -> None:
+    view = views.run_proposal(lambda **_kw: _proposal(types=[], relations=[], chunks=0))
+    assert "No additions proposed" in view.html and "0 new chunks" in view.html
+    assert views.run_proposal(None).status.startswith("Proposal is not configured")
+
+    def boom(**_kw: Any) -> ProposalResult:
+        raise OntologyProposalError("propose needs a local Ollama")
+
+    failed = views.run_proposal(boom)
+    assert failed.status.startswith("⚠️") and "local Ollama" in failed.status and not failed.html
+
+    def crash(**_kw: Any) -> ProposalResult:
+        raise RuntimeError("database is down")
+
+    crashed = views.run_proposal(crash)
+    assert crashed.status.startswith("⚠️ Proposal failed: RuntimeError")
+    assert "database is down" in crashed.status and not crashed.html
+
+
+def test_build_ui_propose_button_needs_a_runner(
+    ui: tuple[OpenContextClient, Recorder],
+) -> None:
+    client, _ = ui
+
+    def button_state(demo: Any) -> bool | None:
+        for comp in demo.config["components"]:
+            props = comp.get("props", {})
+            if props.get("value") == "Propose ontology from new data":
+                return props.get("interactive")
+        raise AssertionError("propose button not found")
+
+    assert button_state(build_ui(client)) is False
+    runner = lambda **_kw: _proposal(types=[], relations=[], chunks=0)  # noqa: E731
+    assert button_state(build_ui(client, runner)) is True

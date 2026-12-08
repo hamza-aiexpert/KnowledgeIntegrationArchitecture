@@ -1,4 +1,4 @@
-"""PDF/DOCX parser backed by Docling (optional ``ml`` extra).
+"""PDF/DOCX/XLSX parser backed by Docling (optional ``ml`` extra).
 
 Docling is imported lazily so the core package works without it. Items are
 grouped into sections by (page number, heading path) so citations can point at
@@ -14,12 +14,13 @@ from open_context.core.models import Location, ParsedDocument, Section
 
 PDF = "application/pdf"
 DOCX = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 
 
 class DoclingParser:
-    """Parses PDF and DOCX into located sections using Docling."""
+    """Parses PDF, DOCX and XLSX into located sections using Docling."""
 
-    media_types = (PDF, DOCX)
+    media_types = (PDF, DOCX, XLSX)
 
     def __init__(self, ocr: bool = False) -> None:
         self._converter: Any = None
@@ -37,7 +38,7 @@ class DoclingParser:
                 from docling.document_converter import DocumentConverter, PdfFormatOption
             except ImportError as e:  # pragma: no cover - depends on install
                 raise RuntimeError(
-                    "PDF/DOCX parsing needs the 'ml' extra: uv sync --extra ml"
+                    "PDF/DOCX/XLSX parsing needs the 'ml' extra: uv sync --extra ml"
                 ) from e
             # Phase 1 targets born-digital PDFs: OCR is off (no OCR model download,
             # much faster). Scanned PDFs yield no text and are reported as empty.
@@ -57,7 +58,7 @@ class DoclingParser:
         )
         from docling_core.types.io import DocumentStream
 
-        ext = ".pdf" if media_type == PDF else ".docx"
+        ext = {PDF: ".pdf", DOCX: ".docx", XLSX: ".xlsx"}[media_type]
         result = self._get_converter().convert(
             DocumentStream(name=f"document{ext}", stream=BytesIO(data))
         )

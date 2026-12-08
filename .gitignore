@@ -22,5 +22,8 @@ logs/
 # Candidate ontology from `oc ontology draft` (review, then merge by hand)
 config/ontology.draft.yaml
 
+# Candidate generated from new documents (`oc ontology propose` / `oc watch`)
+config/ontology.proposed.yaml
+
 # OWL/Turtle export for TrustGraph (regenerate with `oc ontology export`)
 config/ontology.owl

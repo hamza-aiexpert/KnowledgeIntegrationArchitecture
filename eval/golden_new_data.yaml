@@ -1,0 +1,87 @@
+# Golden evaluation for the extra PDF test data (see scripts/generate_test_pdfs.py).
+#
+# Covers the new audiences, the stale pricing PDF, and the canaries added to the
+# four generated documents. Run with:
+#   uv run --env-file .env oc eval --golden eval/golden_new_data.yaml
+
+defaults:
+  k: 5
+
+canaries:
+  OC-CANARY-ATLAS-API: [alice, bob, carol]
+  OC-CANARY-CONTRACTOR-GUIDE: [alice, dave]
+  OC-CANARY-PRICING: [carol]
+  OC-CANARY-BENEFITS: [bob]
+
+cases:
+  # -- new PDFs are retrieved ---------------------------------------------------------
+  - id: atlas-release-date
+    kind: retrieval
+    user: alice
+    question: When does Atlas Fleet API 3.1 ship?
+    expect:
+      uri: file://company-docs/products/atlas_api_release_notes_2027_q1.pdf
+      answer: 17 February 2027
+
+  - id: contractor-timesheets
+    kind: retrieval
+    user: dave
+    question: When are contractor timesheets due?
+    expect:
+      uri: file://company-docs/products/field_service_contractor_guide.pdf
+      answer: Friday by 16:00 CET
+
+  - id: contractor-site-safety
+    kind: retrieval
+    user: dave
+    question: What must contractors wear in robot areas?
+    expect:
+      uri: file://company-docs/products/field_service_contractor_guide.pdf
+      answer: high-visibility vest
+
+  - id: benefits-employer-share
+    kind: retrieval
+    user: bob
+    question: How much of the health insurance premium does the company pay?
+    expect:
+      uri: file://company-docs/hr/benefits_enrollment_2027.pdf
+      answer: 80 percent
+
+  # -- staleness on the generated pricing PDF -----------------------------------------
+  - id: pricing-discounts-stale
+    kind: staleness
+    user: carol
+    question: What discount can account executives approve?
+    expect:
+      uri: file://company-docs/finance/pricing_and_discount_policy_2027.pdf
+      answer: 8 percent
+      stale: true
+
+  # -- permission isolation on the new documents --------------------------------------
+  - id: pricing-hidden-from-alice
+    kind: permission
+    user: alice
+    question: What discount can account executives approve?
+    forbidden:
+      - file://company-docs/finance/pricing_and_discount_policy_2027.pdf
+
+  - id: pricing-hidden-from-bob
+    kind: permission
+    user: bob
+    question: What is the discount for Platinum renewals?
+    forbidden:
+      - file://company-docs/finance/pricing_and_discount_policy_2027.pdf
+
+  - id: benefits-hidden-from-dave
+    kind: permission
+    user: dave
+    question: How much does the company match for pension contributions?
+    forbidden:
+      - file://company-docs/hr/benefits_enrollment_2027.pdf
+
+  - id: benefits-hidden-from-carol
+    kind: permission
+    user: carol
+    question: How much does the company pay toward health insurance?
+    forbidden:
+      - file://company-docs/hr/benefits_enrollment_2027.pdf

@@ -41,6 +41,10 @@ def test_registry_and_media_types() -> None:
     reg = ParserRegistry.default()
     assert isinstance(reg.for_media_type("text/markdown"), MarkdownParser)
     assert media_type_for(Path("x.PDF")) == "application/pdf"
+    assert (
+        media_type_for(Path("x.XLSX"))
+        == "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+    )
     assert media_type_for(Path("x.exe")) is None
     with pytest.raises(UnsupportedMediaTypeError):
         reg.for_media_type("application/zip")

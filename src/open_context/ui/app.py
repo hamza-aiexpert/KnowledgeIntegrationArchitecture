@@ -7,7 +7,7 @@ calls the API). Run with ``oc ui --api-url http://127.0.0.1:8000``.
 from __future__ import annotations
 
 import os
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import gradio as gr
 import httpx
@@ -18,6 +18,12 @@ from open_context.api_client import OpenContextClient
 from open_context.core.models import SearchHit
 from open_context.net import trusted_host_list
 from open_context.ui import views
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
+
+    from open_context.core.config import Settings
+    from open_context.core.ontology_propose import ProposalResult
 
 CSS = """
 .oc-hit { border: 1px solid var(--border-color-primary); border-radius: 8px;
@@ -40,10 +46,15 @@ CSS = """
 .oc-answer-meta { font-size: 0.85em; opacity: 0.8; }
 .oc-entity h4 { margin: 12px 0 4px; }
 .oc-props td { padding: 2px 12px 2px 0; }
+.oc-muted { opacity: 0.75; }
+.oc-ontology { overflow-x: auto; max-width: 100%; }
+.oc-proposal { border: 1px solid var(--border-color-primary); border-left: 4px solid #3b6fd9;
+               border-radius: 8px; padding: 10px 12px; }
+.oc-proposal ul { margin: 6px 0; }
 """
 
 
-def build_ui(client: OpenContextClient) -> gr.Blocks:
+def build_ui(client: OpenContextClient, propose: views.ProposeFn | None = None) -> gr.Blocks:
     """Build the Blocks app around an API client."""
     demo: gr.Blocks
     # Telemetry off unless the operator explicitly opts in.
@@ -96,11 +107,36 @@ def build_ui(client: OpenContextClient) -> gr.Blocks:
                     up.click(lambda c, _v=_vote: _v(c, "up"), inputs=[comment], outputs=[note])
                     down.click(lambda c, _v=_vote: _v(c, "down"), inputs=[comment], outputs=[note])
 
-        with gr.Tab("Knowledge graph"):
+        with gr.Tab("Knowledge graph") as graph_tab:
             gr.Markdown(
                 "Entities and relations built from the ontology. You see an entity only if "
                 "you may read every source it was built from."
             )
+            with gr.Row():
+                onto_btn = gr.Button("Show ontology graph", scale=1)
+            onto_status = gr.Markdown()
+            onto_html = gr.HTML()
+            gr.Markdown(
+                "**Ontology.** Nodes are entity types you can see at least one entity of; "
+                "arrows point from the subject (domain) to the object (range). Hover a node "
+                "for its properties and count.\n\n"
+                "**Propose from new data (operator).** Asks the local Ollama model for new "
+                "types and relations in chunks added since the last proposal. It writes a "
+                "candidate file and never applies it; a proposed type builds no entities "
+                "until a source table maps to it. May take a few minutes on CPU."
+            )
+            propose_btn = gr.Button(
+                "Propose ontology from new data",
+                variant="primary",
+                interactive=propose is not None,
+            )
+            if propose is None:
+                gr.Markdown(
+                    "_Proposal is not configured for this UI process; run `oc ui` with the "
+                    "same config and environment as the API._"
+                )
+            propose_html = gr.HTML()
+            gr.Markdown("---\n### Entities")
             with gr.Row():
                 graph_query = gr.Textbox(
                     label="Find an entity", placeholder="e.g. Kestrel, Polder, C-2026", scale=5
@@ -126,16 +162,20 @@ def build_ui(client: OpenContextClient) -> gr.Blocks:
             audit_tbl = gr.Dataframe(headers=views.AUDIT_HEADERS, interactive=False)
             audit_btn = gr.Button("Refresh")
 
-        def do_search(user: str | None, q: str, n: float) -> tuple[str, str, str, list[Any], str]:
-            v = views.run_search(client, user, q, int(n))
-            return "", v.status, v.hidden, v.hits, q
+        def do_search(
+            user: str | None, q: str | None, n: float
+        ) -> tuple[str, str, str, list[Any], str]:
+            v = views.run_search(client, user, q or "", int(n))
+            return "", v.status, v.hidden, v.hits, q or ""
 
-        def do_answer(user: str | None, q: str, n: float) -> tuple[str, str, str, list[Any], str]:
-            v = views.run_answer(client, user, q, int(n))
-            return v.answer_html, v.status, v.hidden, v.hits, q
+        def do_answer(
+            user: str | None, q: str | None, n: float
+        ) -> tuple[str, str, str, list[Any], str]:
+            v = views.run_answer(client, user, q or "", int(n))
+            return v.answer_html, v.status, v.hidden, v.hits, q or ""
 
-        def find_entities(user: str | None, q: str) -> tuple[str, str, Any, str, list[Any]]:
-            v = views.run_entity_search(client, user, q)
+        def find_entities(user: str | None, q: str | None) -> tuple[str, str, Any, str, list[Any]]:
+            v = views.run_entity_search(client, user, q or "")
             return v.status, v.hidden, gr.update(choices=v.choices, value=None), "", v.choices
 
         def show_entity(
@@ -145,6 +185,13 @@ def build_ui(client: OpenContextClient) -> gr.Blocks:
             known = [tuple(c) for c in choices]
             merged = known + [c for c in related if c not in known]
             return html, gr.update(choices=merged, value=entity_id), merged
+
+        def load_ontology(user: str | None) -> tuple[str, str]:
+            view = views.run_ontology_schema(client, user)
+            return view.status, view.html
+
+        def do_propose() -> str:
+            return views.run_proposal(propose, force=True).html
 
         def load_sources(user: str | None) -> tuple[list[list[Any]], str]:
             return views.sources_rows(client, user)
@@ -165,6 +212,11 @@ def build_ui(client: OpenContextClient) -> gr.Blocks:
             [identity, entity_dd, entity_choices],
             [entity_html, entity_dd, entity_choices],
         )
+        ontology_outputs = [onto_status, onto_html]
+        onto_btn.click(load_ontology, [identity], ontology_outputs)
+        graph_tab.select(load_ontology, [identity], ontology_outputs)
+        if propose is not None:
+            propose_btn.click(do_propose, None, [propose_html])
         sources_btn.click(load_sources, [identity], [sources_tbl, sources_status])
         audit_btn.click(load_audit, [identity], [audit_tbl, audit_status])
         # Opening a tab always shows current data for the selected identity.
@@ -174,14 +226,20 @@ def build_ui(client: OpenContextClient) -> gr.Blocks:
         # Switching identity re-runs everything as the new user, so nothing the
         # previous identity could see stays on screen (an answer is cleared, not
         # regenerated, because the LLM is slow).
-        def on_identity(user: str | None, q: str, n: float, gq: str) -> tuple[Any, ...]:
+        def on_identity(
+            user: str | None, q: str | None, n: float, gq: str | None
+        ) -> tuple[Any, ...]:
+            q = q or ""
+            gq = gq or ""
             s = do_search(user, q, n) if q.strip() else ("", "", "", [], "")
             g = (
                 find_entities(user, gq)
                 if gq.strip()
                 else ("", "", gr.update(choices=[], value=None), "", [])
             )
-            return (*s, *g, *load_sources(user), *load_audit(user))
+            onto = load_ontology(user)
+            # The proposal result is operator state, not identity state; clear it anyway.
+            return (*s, *g, *onto, "", *load_sources(user), *load_audit(user))
 
         identity.change(
             on_identity,
@@ -189,6 +247,8 @@ def build_ui(client: OpenContextClient) -> gr.Blocks:
             [
                 *search_outputs,
                 *graph_outputs,
+                *ontology_outputs,
+                propose_html,
                 sources_tbl,
                 sources_status,
                 audit_tbl,
@@ -204,19 +264,55 @@ def build_ui(client: OpenContextClient) -> gr.Blocks:
     return demo
 
 
-def build_app(client: OpenContextClient) -> FastAPI:
+def proposal_runner(settings: Settings) -> Callable[..., ProposalResult]:
+    """A manual proposal pass for the UI button, using this process's config.
+
+    Operator-only (like ``oc ontology propose``): it reads new chunk text
+    regardless of access rules and sends it to a loopback Ollama server. It
+    writes a candidate file and never applies it.
+    """
+
+    def propose(*, force: bool = False) -> ProposalResult:
+        from open_context.core.ontology_propose import (
+            OntologyProposalError,
+            build_proposal_llm,
+            propose_from_settings,
+        )
+
+        if not settings.database.url:
+            raise OntologyProposalError(
+                "no database URL in this UI process; start it with the same environment "
+                "as the API (uv run --env-file .env oc ui)"
+            )
+        llm = build_proposal_llm(settings)
+        if llm is None:
+            raise OntologyProposalError("llm.provider is off")
+        try:
+            return propose_from_settings(settings, llm, force=force)
+        finally:
+            close = getattr(llm, "close", None)
+            if close is not None:
+                close()
+
+    return propose
+
+
+def build_app(client: OpenContextClient, propose: views.ProposeFn | None = None) -> FastAPI:
     """The UI as an ASGI app: Gradio mounted behind a Host-header check.
 
     Mounting (instead of ``Blocks.launch``) lets the UI reject unexpected Host
     headers like the API and MCP server do (DNS rebinding; see open_context.net).
     Run history is OFF: Gradio would otherwise keep every call's results in the
     browser (surviving an identity switch). Gradio's own MCP server stays off.
+
+    ``propose`` is an operator action run in this process (not an API route), so
+    the demo-identity API never exposes a permission-bypassing write.
     """
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=trusted_host_list())
     mounted: FastAPI = gr.mount_gradio_app(
         app,
-        build_ui(client),
+        build_ui(client, propose),
         path="/",
         css=CSS,
         show_error=False,
@@ -227,11 +323,22 @@ def build_app(client: OpenContextClient) -> FastAPI:
     return mounted
 
 
-def run(api_url: str, host: str = "127.0.0.1", port: int = 7860) -> None:
-    """Serve the UI against the API at ``api_url``."""
+def run(
+    api_url: str,
+    host: str = "127.0.0.1",
+    port: int = 7860,
+    *,
+    settings: Settings | None = None,
+) -> None:
+    """Serve the UI against the API at ``api_url``.
+
+    Pass ``settings`` (same config and environment as the API, including
+    ``OC_DATABASE_URL``) to enable the proposal button.
+    """
     import uvicorn
 
     # No usage analytics to third parties unless the operator explicitly opts in.
     os.environ.setdefault("GRADIO_ANALYTICS_ENABLED", "False")
     client = OpenContextClient(httpx.Client(base_url=api_url, timeout=30.0), client_name="ui")
-    uvicorn.run(build_app(client), host=host, port=port, log_level="warning")
+    propose = proposal_runner(settings) if settings is not None and settings.database.url else None
+    uvicorn.run(build_app(client, propose), host=host, port=port, log_level="warning")

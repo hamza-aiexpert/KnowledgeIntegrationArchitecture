@@ -6,7 +6,7 @@ from collections.abc import Sequence
 from pathlib import PurePath
 
 from open_context.core.interfaces import Parser
-from open_context.core.parsers.docling_parser import DOCX, PDF, DoclingParser
+from open_context.core.parsers.docling_parser import DOCX, PDF, XLSX, DoclingParser
 from open_context.core.parsers.text import HTMLTextParser, MarkdownParser, PlainTextParser
 
 _EXT_TO_MEDIA = {
@@ -17,6 +17,7 @@ _EXT_TO_MEDIA = {
     ".htm": "text/html",
     ".pdf": PDF,
     ".docx": DOCX,
+    ".xlsx": XLSX,
 }
 
 

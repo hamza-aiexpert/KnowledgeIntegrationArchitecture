@@ -4,7 +4,8 @@ This document answers five research questions about Open Context. Section 6
 lists the open-source tools used at each step. Each answer
 separates two things:
 
-- **Built:** what the project does today (Phase 1 plus LLM answers, the ontology/knowledge graph, automatic re-ingest, ontology drafting and OWL/Turtle exchange, decisions D1-D53).
+- **Built:** what the project does today (Phase 1 plus LLM answers, the ontology/knowledge graph, automatic re-ingest, ontology drafting, document-based type proposals and OWL/Turtle exchange, a
+  visible-ontology diagram and proposal button in the UI, spreadsheet ingestion, decisions D1-D56).
 - **Proposed:** a design for what could come next. Nothing marked "proposed" exists in the code.
 
 The project's quality bar applies to every proposal: permissions are checked
@@ -27,7 +28,7 @@ Open Context has five layers. Each layer has one job, and one interface
  L3  Retrieval     HybridRetriever: vector + full-text + RRF, ACL in the same SQL
  L2  Store         PostgreSQL 17 + pgvector: sources, documents, chunks, audit_log, feedback
  L1  Ingestion     Connector → Parser → Chunker → Embedder → PgStore
-                   ├─ FolderConnector   (unstructured: PDF, DOCX, Markdown, text)
+                   ├─ FolderConnector   (unstructured: PDF, DOCX, XLSX, Markdown, text)
                    └─ PostgresConnector (structured: tables and views)
 ```
 
@@ -79,8 +80,8 @@ The four pieces have different roles:
 
 | Piece | Role | How it relates to Open Context |
 |---|---|---|
-| **Ontology graph** | The schema: which entity types and relations may exist (`Contract —belongs_to→ Customer`) | **Built (D47, D51, D52, D53):** `config/ontology.yaml` defines types with typed properties and enums, relations with domain, range and cardinality, and how tables map onto them. It is checked against the source config at load time. `oc ontology draft` proposes a candidate from the configured table schema, which a person reviews and merges; `--llm` lets local Ollama rename and describe existing entries from schema names only, and nothing applies it automatically. `oc ontology export`/`import` exchange that vocabulary with TrustGraph or Protégé as OWL/Turtle (one-way for now); OWL cannot carry the row mappings, so they travel as annotations and the draft still decides what builds entities. |
-| **Knowledge graph** | The instances: "Contract C-2026-001 belongs to Polder Foods" | **Built (D47, D48)** from tables (exact) plus label/alias mentions in passages. Extraction from free text is not built. |
+| **Ontology graph** | The schema: which entity types and relations may exist (`Contract —belongs_to→ Customer`) | **Built (D47, D51, D52, D53):** `config/ontology.yaml` defines types with typed properties and enums, relations with domain, range and cardinality, and how tables map onto them. It is checked against the source config at load time. `oc ontology draft` proposes a candidate from the configured table schema, which a person reviews and merges; `--llm` lets local Ollama rename and describe existing entries from schema names only, and nothing applies it automatically. `oc ontology propose` (D54) goes further on new data: a local Ollama pass reads only chunks not yet proposed (tracked by content hash) and writes candidate types and relations to a git-ignored file, which is validated and never applied; `oc watch` can run it after a re-ingest when `graph.proposal.enabled` is set. `oc ontology export`/`import` exchange that vocabulary with TrustGraph or Protégé as OWL/Turtle (one-way for now); OWL cannot carry the row mappings, so they travel as annotations and the draft still decides what builds entities. |
+| **Knowledge graph** | The instances: "Contract C-2026-001 belongs to Polder Foods" | **Built (D47, D48)** from tables (exact) plus label/alias mentions in passages. A local model can propose new *types* from passages (D54), but entity extraction from free text is not built. |
 | **LLM Wiki** | Pages an LLM writes and keeps up to date by compiling raw sources into Markdown (Karpathy's pattern: ingest, query, lint) | Not built. It would hold summaries, one page per entity. |
 | **MCP** | The protocol agents use to call tools | **Built:** `search`, `answer`, `get_document`, `submit_feedback`, `graph_schema`, `find_entities`, `get_entity` |
 

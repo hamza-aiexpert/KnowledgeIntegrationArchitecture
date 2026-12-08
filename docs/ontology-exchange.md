@@ -1,10 +1,12 @@
 # Ontology exchange: testing it, and using it on new data
 
 `oc ontology export` and `oc ontology import` exchange the ontology as
-OWL/Turtle with TrustGraph or Protégé (D53). The YAML file stays authoritative:
-import always writes a **candidate draft**, and nothing changes until a person
-copies it over `config/ontology.yaml` (or points `graph.ontology` at it) and
-rebuilds the graph.
+OWL/Turtle with TrustGraph or Protégé (D53). `oc ontology propose` (D54) goes
+the other way on new data: a local model reads newly ingested text and writes a
+candidate of its own. The YAML file stays authoritative in both loops: every
+command writes a **candidate**, and nothing changes until a person copies it
+over `config/ontology.yaml` (or points `graph.ontology` at it) and rebuilds the
+graph.
 
 This page is about proving that loop works — first on the sample data, then on
 data of your own. It assumes the setup from the README: `.env` filled in,
@@ -280,6 +282,54 @@ Rolling the ontology back does not touch documents, chunks, ACLs or embeddings.
 Remove `config/ontology.next.owl`, `config/ontology.reviewed.yaml` and the
 renamed test file when you are done; they are not meant to be committed.
 
+### 2.8 Propose additions from new documents
+
+TrustGraph consumes an ontology; it does not invent one from text. To draft
+candidate types and relations from newly ingested documents, run a local
+model yourself:
+
+```bash
+uv run --env-file .env oc ontology propose
+```
+
+You can also press **Propose ontology from new data** in the Gradio UI's
+**Knowledge graph** tab (D55). It runs the same pass in the `oc ui` process and
+shows the counts, new names, candidate path and notes. The tab also draws the
+ontology you may see, which is a quick way to check the candidate after you
+merge it.
+
+The command reads only chunks that are new since the last proposal, using a
+`content_hash` state table (`ontology_proposal_state`), and sends that text to
+the configured local Ollama model (loopback host only; it refuses `openai`
+and remote endpoints). It returns strict JSON, which is merged into the
+current ontology and validated before anything is written. The result lands
+in `config/ontology.proposed.yaml` (git-ignored) with a diff of new types and
+relations.
+
+Important boundaries:
+
+- Nothing is applied. The proposal is a candidate; review it and merge by
+  hand into `config/ontology.yaml`, then `oc graph build`.
+- New types have no `mappings`, so they add vocabulary only and create no
+  entities until you add mapping rules. Existing mappings and `mentions` are
+  never edited.
+- Re-running is cheap: chunks already proposed are skipped. Pass
+  `oc ontology propose --all` to reconsider the whole corpus.
+- Limits are fixed in code (at most 8 types, 4 properties, 8 relations per
+  pass; description trimmed to 240 characters) and any relation whose
+  `domain` or `range` does not resolve to a known type is dropped.
+
+To feed the candidate into TrustGraph or protégé, export it directly:
+
+```bash
+uv run --env-file .env oc ontology export --from config/ontology.proposed.yaml
+```
+
+With `graph.proposal.enabled: true`, `oc watch` also writes a proposal after
+any successful re-ingest, under the same never-apply rule. The candidate is
+plain YAML, so the normal review, import and rollback steps above still
+apply.
+
 ## 3. What a passing run looks like
 
 | Check | Pass condition |
@@ -288,6 +338,7 @@ renamed test file when you are done; they are not meant to be committed.
 | Round trip | import prints "matches the configured ontology; no changes proposed" |
 | Edit | only the intended names/descriptions change; mappings and mentions follow renames |
 | Loader | import and export exit 0; no `OntologyError` |
+| Propose | `oc ontology propose` writes `ontology.proposed.yaml`; the diff lists the new types/relations; `ontology.yaml` is unchanged |
 | Graph build | counts look right; `issues=0` or every issue explained |
 | Permissions | graph leak suite passes; a restricted type is absent from the other user's schema |
 | Application | `ontology.yaml` changes only after review; a backup exists |
@@ -297,6 +348,10 @@ renamed test file when you are done; they are not meant to be committed.
 | Symptom | Cause and fix |
 |---|---|
 | `reading OWL/Turtle needs rdflib` | Install the extra: `uv sync --extra trustgraph` |
+| `ontology propose reads document text; set llm.provider: ollama ...` | Proposals only run on a local model; `llm.provider` is `off` or `openai` |
+| `ontology propose needs Ollama on this machine ...` | `llm.ollama_url` is not loopback; point it at `http://127.0.0.1:11434` |
+| `LLM reply was not JSON; no draft written` | The model ignored the JSON instruction; re-run, or switch to a model that follows it (`qwen2.5:7b` works) |
+| Proposal takes minutes, or `the LLM server ... did not answer within 180 s` | Proposal calls use at least a 600 s timeout; the first run loads the model and CPU inference is slow. Check `ollama ps`, start Ollama, or lower `graph.proposal.max_chars`. In the UI, start it with `uv run --env-file .env oc ui`; a missing database URL or LLM error is now shown instead of failing silently |
 | `cannot parse the OWL/Turtle file (BadSyntax)` | Wrong encoding. Save UTF-8 without BOM. In Windows PowerShell 5.1, `Set-Content -Encoding utf8` writes a BOM; use Protégé's Save, or `[System.IO.File]::WriteAllText($path, $text, (New-Object System.Text.UTF8Encoding($false)))` |
 | `class X has no table mapping; ignored` | `X` is target-only (expected) or was renamed without a table; add the mapping in YAML |
 | `property X.y is not mapped to a column; ignored` | Add the column to the source config and re-ingest, or map the property in YAML |
@@ -314,3 +369,6 @@ renamed test file when you are done; they are not meant to be committed.
 - Scale. The sample is small; `oc graph build` is a full rebuild, and the draft
   samples low-cardinality columns.
 - OWL inference or SHACL validation. The YAML loader is the only validator.
+- Live quality of `oc ontology propose`. Unit tests cover parsing, merging and
+  the local-only guard with a fake model; whether a given Ollama model names
+  things well is judged by the reviewer.

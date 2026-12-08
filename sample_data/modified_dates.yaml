@@ -7,3 +7,7 @@ files:
   policies/expense_policy.md: 900                   # stale
   engineering/onboarding_checklist.txt: 700         # stale
   engineering/incident_postmortem_2026_09.md: 80
+  finance/pricing_and_discount_policy_2027.pdf: 400  # stale (extra test-data PDF)
+  products/field_service_contractor_guide.pdf: 25    # extra test-data PDF
+  products/atlas_api_release_notes_2027_q1.pdf: 12   # extra test-data PDF
+  hr/benefits_enrollment_2027.pdf: 15                # extra test-data PDF

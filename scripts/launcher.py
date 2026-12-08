@@ -359,7 +359,7 @@ def main() -> None:
         procs["mcp"] = start(
             "mcp", [uv, "run", "oc", "mcp", "--transport", "streamable-http"], root, logs
         )
-        procs["ui"] = start("ui", [uv, "run", "oc", "ui"], root, logs)
+        procs["ui"] = start("ui", [uv, "run", "--env-file", ".env", "oc", "ui"], root, logs)
         # Re-ingests a source (and rebuilds the graph) when its files or rows change.
         procs["watch"] = start(
             "watch", [uv, "run", "--env-file", ".env", "oc", "watch"], root, logs

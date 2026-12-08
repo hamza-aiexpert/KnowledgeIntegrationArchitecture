@@ -34,6 +34,12 @@ from open_context.core.ingest.runner import (
     source_key,
 )
 from open_context.core.models import GraphBuildReport
+from open_context.core.ontology_propose import (
+    OntologyProposalError,
+    ProposalResult,
+    build_proposal_llm,
+    propose_from_settings,
+)
 
 log = logging.getLogger(__name__)
 
@@ -47,6 +53,8 @@ class PollResult:
     graph_error: str | None = None
     waiting: list[str] = field(default_factory=list)
     """Sources with a change that is waiting one more poll to settle."""
+    proposal: ProposalResult | None = None
+    proposal_error: str | None = None
 
 
 class SourceWatcher:
@@ -146,6 +154,19 @@ class SourceWatcher:
                     result.graph_error = f"{type(e).__name__}: {e}"
                     if onto_fp is not None:
                         self._failed[GRAPH_KEY] = onto_fp
+            if settings.graph.proposal.enabled and any(r.ok for r in result.ingested):
+                try:
+                    llm = build_proposal_llm(settings)
+                    if llm is None:
+                        raise OntologyProposalError("llm.provider is off")
+                    try:
+                        result.proposal = propose_from_settings(settings, llm, force=True)
+                    finally:
+                        close = getattr(llm, "close", None)
+                        if close is not None:
+                            close()
+                except Exception as e:
+                    result.proposal_error = f"{type(e).__name__}: {e}"
         return result
 
     def run(self, interval: float, stop: threading.Event | None = None) -> None:
@@ -188,3 +209,17 @@ def log_poll(result: PollResult) -> None:
         )
     if result.graph_error:
         log.error("graph build failed: %s", result.graph_error)
+    if result.proposal is not None:
+        p = result.proposal
+        if p.written is not None:
+            log.info(
+                "ontology proposal: %d type(s), %d relation(s) from %d chunk(s) -> %s",
+                len(p.types_added),
+                len(p.relations_added),
+                p.chunks_sent,
+                p.written,
+            )
+        else:
+            log.info("ontology proposal: no additions from %d chunk(s)", p.chunks_sent)
+    if result.proposal_error:
+        log.error("ontology proposal failed: %s", result.proposal_error)
