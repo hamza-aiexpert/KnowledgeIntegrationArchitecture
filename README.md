@@ -7,12 +7,36 @@ source, freshness and access-control list, and serves it to agents through
 question returns different results for different users, and nothing a user may
 not see ever leaves the server.
 
-Status: **Phase 1** (folder and PostgreSQL sources, hybrid search, permissions,
-audit, feedback, MCP, API, UI, eval) plus the knowledge graph, source watching,
-local-LLM answers and ontology drafting (with an optional local-LLM review and
-OWL/Turtle exchange for TrustGraph) added after it. Design decisions:
-[docs/decisions.md](docs/decisions.md).
-Latest eval: [docs/eval_results.md](docs/eval_results.md).
+## Documentation
+
+| Read this | For |
+|---|---|
+| **[docs/USER_GUIDE.md](docs/USER_GUIDE.md)** | Starting it, using the UI, adding documents and tables, permissions, the ontology tools, MCP, the API, troubleshooting |
+| **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)** | How it works: layers, data flows (ingest, search, answers, graph, watcher, ontology tools), the permission model, the data model |
+| [docs/HANDOVER.md](docs/HANDOVER.md) | Project status, what is built and verified, limits, next steps |
+| [docs/decisions.md](docs/decisions.md) | Every design decision with its reason (D1–D56) |
+| [docs/sample_data.md](docs/sample_data.md) | The demo company, its users, documents and tables |
+| [docs/ontology-exchange.md](docs/ontology-exchange.md) | Testing the OWL export/import and adding new tables to the graph |
+| [docs/eval_results.md](docs/eval_results.md) | Latest evaluation run |
+| [docs/research_answers.md](docs/research_answers.md) | Research questions, open-source tools used, proposed next designs |
+
+## What is built
+
+| Area | Status |
+|---|---|
+| Ingestion of folders (Markdown, text, HTML, PDF, DOCX, XLSX) and PostgreSQL tables/views | Built |
+| Permissions: per-document and per-table ACLs, filtered inside SQL, default deny | Built, leak-tested |
+| Hybrid search (vectors + full text) with citations and freshness (STALE badges) | Built |
+| Cited answers from a local LLM (Ollama), from permitted passages only | Built |
+| Access for agents (MCP), programs (HTTP API) and people (web UI) | Built |
+| Audit log and feedback | Built |
+| Ontology and knowledge graph (entities, relations, mentions) with the all-sources access rule | Built |
+| Automatic re-ingest when files, rows or config change (`oc watch`) | Built |
+| Ontology suggestions: from the schema, from new documents (local LLM), OWL exchange with TrustGraph/Protégé | Built; suggestions are never applied automatically |
+| Golden evaluation with permission-violation checks | Built: 0 violations |
+| One-click Windows launcher | Built |
+| Docker Compose path | Written, not yet verified end to end |
+| Real authentication, row-level database ACLs, incremental per-document ingestion | Not built (next steps) |
 
 > **Demo identity, not authentication.** Callers say who they are (`X-OC-User`
 > header, the MCP `caller` argument, the UI's identity selector). That is enough
@@ -67,7 +91,7 @@ A fictional company, Halcyon Robotics, with four demo users (full description:
 | `dave` | contractors | public docs, the onboarding checklist, the product catalog |
 
 Two sources:
-- **company-docs**: `sample_data/docs` (Markdown, text, PDF, DOCX). Access comes
+- **company-docs**: `sample_data/docs` (Markdown, text, PDF, DOCX, XLSX). Access comes
   from `_acl.yaml` files in each folder.
 - **ops-db**: a PostgreSQL database (products, customers, contracts and leads),
   read through a read-only role. Access is set per table in
@@ -149,6 +173,28 @@ uv run --env-file .env oc ontology draft --llm            # + local Ollama namin
 uv run --env-file .env oc ontology draft --ignore-existing --stdout   # schema only, to the terminal
 ```
 
+`oc ontology propose` covers the other direction: new documents. It sends only
+chunks that were not proposed on before (tracked by content hash) to the local
+Ollama model, which suggests new types and relations. The result is validated,
+diffed and written to `config/ontology.proposed.yaml`; it is **never applied**.
+Document text is sent, so only a local Ollama server is accepted. Proposed types
+have no table mapping yet, so they add vocabulary but build no graph entities
+until a source table maps to them.
+
+```bash
+uv run --env-file .env oc ontology propose            # candidate from new chunks
+uv run --env-file .env oc ontology propose --all      # re-read every chunk
+```
+
+With `graph.proposal.enabled: true`, `oc watch` runs the same step automatically
+after a re-ingest and overwrites the candidate file; nothing is applied.
+
+The Gradio UI's **Knowledge graph** tab draws the ontology you may see (types as
+nodes, relations as arrows with their names and cardinality) and has a
+**Propose ontology from new data** button for the same local-Ollama pass. The
+button runs in the `oc ui` process as an operator action, so start the UI with
+the same config and environment as the API (`uv run --env-file .env oc ui`).
+
 #### Edit the ontology in TrustGraph (optional, one-way for now)
 
 `oc ontology export` writes the configured ontology as OWL/Turtle for the
@@ -190,7 +236,8 @@ may read that passage. Dave sees products but no customers; Alice sees
 customers but no contracts; Carol sees everything. Every entity lists its
 source documents with freshness, and every mention has a citation.
 
-In the UI, open **Knowledge graph**, search for `Polder` and pick the entity.
+In the UI, open **Knowledge graph** to see the ontology diagram (only the types
+you may read), then search for `Polder` and pick the entity.
 Over the API:
 
 ```bash
@@ -256,7 +303,7 @@ Run the services, each in its own terminal:
 ```bash
 uv run --env-file .env oc api                                  # http://127.0.0.1:8000
 uv run oc mcp --transport streamable-http                      # http://127.0.0.1:8001/mcp
-uv run oc ui                                                   # http://127.0.0.1:7860
+uv run --env-file .env oc ui                                   # http://127.0.0.1:7860
 uv run --env-file .env oc watch                                # re-ingest on changes
 ```
 
@@ -275,6 +322,9 @@ each re-ingest, and also when `config/ontology.yaml` changes.
   run without changing anything. A broken source is retried only after it
   changes again.
 - `oc watch --once` checks once, ingests what changed and exits.
+- With `graph.proposal.enabled: true`, a re-ingest also writes an ontology
+  candidate from the new text (see **Knowledge graph** above); it is never
+  applied.
 - The logs name sources and counts only, never content.
 
 Limits: a changed source is re-ingested in full (every file is parsed and
@@ -329,7 +379,7 @@ override: `OC_CONFIG`). Secrets come only from the environment:
 | `OC_EMBEDDING_PROVIDER` | `sentence-transformers` (default) or `fake` (tests/offline) |
 | `OC_ALLOWED_HOSTS` | Extra `Host` header names the services accept (default: localhost only) |
 | `OC_API_URL` | API base URL for `oc mcp` and `oc ui` |
-| `OC_LLM_PROVIDER` / `OC_LLM_MODEL` | Answers and `oc ontology draft --llm`: `ollama` (this setup), `none`, or `openai` (unused) |
+| `OC_LLM_PROVIDER` / `OC_LLM_MODEL` | Answers, `oc ontology draft --llm` and `oc ontology propose`: `ollama` (this setup), `none`, or `openai` (`propose` requires local `ollama`) |
 | `OC_OLLAMA_URL` / `OC_OPENAI_BASE_URL` | Ollama server URL / OpenAI API URL (unused) |
 | `OPENAI_API_KEY` | Only if you explicitly switch to `OC_LLM_PROVIDER=openai` |
 
@@ -410,8 +460,8 @@ uv run mypy
 ```
 
 Integration tests create and drop their own databases, and the leak suites use
-canary strings. `OC_RUN_ML=1` also runs the Docling tests. CI runs everything on
-each push (`.github/workflows/ci.yml`). The OWL export/import loop is
+canary strings. `OC_RUN_ML=1` also runs the Docling tests. A CI workflow
+(`.github/workflows/ci.yml`) is written but has never run: no git remote is set up. The OWL export/import loop is
 unit-tested; the live round trip, the rename test and the new-data walkthrough
 are in [docs/ontology-exchange.md](docs/ontology-exchange.md).
 
@@ -424,10 +474,11 @@ src/open_context/
   ui/              Gradio UI (thin client of the API)
   eval/            golden-set eval (oc eval)
   net.py           Host-header allow-lists
-config/            open_context.yaml, ontology.yaml (ontology.draft.yaml is ignored)
+config/            open_context.yaml, ontology.yaml (ontology.draft.yaml and
+                   ontology.proposed.yaml are ignored)
 sample_data/       demo users, documents with _acl.yaml, ops database seed
 eval/golden.yaml   37 golden questions (retrieval, staleness, permission)
 scripts/           sample data, sample DB seed, model warm-up
-docs/              decisions, handover, sample data, ontology exchange, eval results,
-                   research answers
+docs/              user guide, architecture, handover, decisions, sample data,
+                   ontology exchange, eval results, research answers, presentations
 ```
