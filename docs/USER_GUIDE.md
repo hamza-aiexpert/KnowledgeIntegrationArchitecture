@@ -176,42 +176,34 @@ editing any file by hand. Pick **Admin (Data Steward)** as the identity; anyone
 else sees only a "view-only" message. The admin reads no documents: these tabs
 show file names and rules, never content.
 
-**Add data** (three steps):
+**Add data**
 
-1. **Folder**: pick where the file goes, for example `company-docs / facilities`.
-   Under it you see who can already read files there. To make a new folder,
-   type its name in **New subfolder inside it**.
-2. **File**: drop or choose one file (`.md`, `.txt`, `.html`, `.pdf`, `.docx`,
-   `.xlsx`; at most 20 MB). A file with the same name is never replaced: rename
-   yours instead.
-3. **Who may read it**: keep **Same as the folder**, or pick **Choose groups and
-   people** and tick them. Each group shows its members, so you can see who you
-   are choosing.
+1. Pick a **Folder**.
+2. Choose the **File** (`.md`, `.txt`, `.html`, `.pdf`, `.docx`, `.xlsx`; at most
+   20 MB).
+3. Check **Who may read it**. It is already ticked with whoever can read that
+   folder now, so usually you change nothing. Each group lists its members. To
+   add one person rather than a group, open **Add specific people**.
+4. Press **Add file**.
 
-Press **Add file**. The message says where the file went and who can read it.
-It becomes searchable within about a minute (the watcher picks it up), or after
-`oc ingest`.
+The message says who can read the new file. It shows up in search in about a
+minute. A file with the same name is never replaced: rename yours instead. To
+put the file in a new folder, open **Put it in a new subfolder** and type a name.
 
-**Access**:
+**Access**
 
-1. Pick a folder. The table lists every file, who can read it, where that rule
-   comes from (its own rule, this folder, or a parent folder) and which demo
-   users that means.
-2. Change the rule: tick who may read the files in this folder, or tick **Use the
-   parent folder's rule**. For one file that needs a different rule, pick it
-   under **Optional: a different rule for one file**, tick its readers and press
-   **Give this file its own rule** (or **Use the folder rule for this file** to
-   remove its exception).
-3. Press **1. Preview changes**. Nothing is saved yet. You see, per person, which
-   files they would gain or lose, and the exact `_acl.yaml` that will be written.
-4. If that is what you want, press **2. Save**. Save is only enabled right after
-   a preview of exactly these settings; change anything and you must preview
-   again.
+1. Pick a **Folder**. The table shows each file and who can read it.
+2. Under **What to change**, keep **All files in this folder**, or pick one file.
+3. Tick **Who may read it** (and, if needed, **Add specific people**).
+4. Press **Check the change**. Nothing is saved yet: you see who will be able to
+   read which files, and who will no longer be able to.
+5. If that is right, press **Yes, save**. The button appears only after a check
+   that found a change; change a tick and you must check again.
 
-Every save keeps a copy of the old `_acl.yaml` in `config\acl_backups\` and is
-recorded in the Audit tab. If someone else changed the same folder's rules after
-you opened it, the save is refused: reopen the folder and try again. New rules
-apply to search after the next ingest (about a minute with the watcher).
+Every save keeps a copy of the old rule in `config\acl_backups\` and is recorded
+in the Audit tab. If someone else changed the same folder's rules after you
+opened it, the save is refused: pick the folder again and redo it. Search
+follows the new rule in about a minute.
 
 ---
 
@@ -560,7 +552,7 @@ launcher re-creates everything on the next run).
 | "ABORTED AclManifestError" in the logs | A broken `_acl.yaml` | Fix the YAML; the watcher retries when the file changes |
 | Add data / Access say "Only the admin demo identity…" | A non-admin identity is selected | Pick **Admin (Data Steward)** |
 | Add data or Access tab is missing | The launcher or `oc ui` is still the old version | Close the launcher and start it again |
-| Save says the rules "were changed since you loaded them" | Someone (or a hand edit) changed that `_acl.yaml` | Pick the folder again, redo the change, preview, save |
+| Save says the rules "were changed since you loaded them" | Someone (or a hand edit) changed that `_acl.yaml` | Pick the folder again, redo the change, check, save |
 | Access changes do not show in search yet | The watcher has not re-ingested | Wait about a minute, or run `oc ingest` |
 | **Answer with LLM** shows a ⚠️ error | Ollama is not running or the model is missing | Start Ollama; `ollama pull qwen2.5:7b` |
 | The propose button is greyed out | The UI was started without the `.env` settings | Start it with `uv run --env-file .env oc ui` (the launcher does) |

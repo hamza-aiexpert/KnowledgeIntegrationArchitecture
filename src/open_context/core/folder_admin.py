@@ -111,6 +111,7 @@ class FolderAdmin:
         self._sources = {s.id: s for s in settings.sources if isinstance(s, FolderSourceConfig)}
         self._directory = directory
         self._max_bytes = settings.admin.max_upload_mb * 1024 * 1024
+        self._admin_group = settings.admin.group
         self._backups = settings.admin.backup_dir
         self._lock = threading.Lock()
 
@@ -159,6 +160,7 @@ class FolderAdmin:
             folders=folders,
             extensions=list(SUPPORTED_EXTENSIONS),
             max_upload_bytes=self._max_bytes,
+            admin_group=self._admin_group,
         )
 
     # -- access changes -----------------------------------------------------------------

@@ -539,36 +539,58 @@ def test_admin_upload_and_access_views(
     loaded = av.load(client, "admin")
     assert loaded.is_admin and loaded.overview is not None
     ov = loaded.overview
-    keys = dict((label, key) for label, key in av.folder_choices(ov))
-    hr_key = keys["company-docs / hr"]
-    assert "Bob" in av.folder_rule_html(ov, hr_key) or "hr" in av.folder_rule_html(ov, hr_key)
     assert all("OC-CANARY" not in b for b in rec.bodies)
+    keys = dict(av.folder_choices(ov))
+    hr_key = keys["hr"]
+
+    # reader choices: groups with members; the admin group and admin user are hidden
+    groups = dict((v, label) for label, v in av.group_choices(ov))
+    people = dict((v, label) for label, v in av.people_choices(ov))
+    assert "group:admins" not in groups and "user:admin" not in people
+    assert groups["group:hr"].startswith("hr: Bob")
+    assert av.folder_readers(ov, hr_key)[0] == ["group:hr"]
 
     f = tmp_path / "rota.md"
     f.write_text("# Rota\n", encoding="utf-8")
-    msg = av.upload_file(client, "admin", ov, hr_key, "", str(f), av.CHOOSE, [])
     root = Path(settings.sources[0].path)  # type: ignore[union-attr]
-    assert "Tick at least one" in msg and not (root / "hr" / "rota.md").exists()
-    msg = av.upload_file(client, "admin", ov, hr_key, "", str(f), av.SAME_AS_FOLDER, None)
-    assert "✅ Added" in msg and "hr/rota.md" in msg
-    again = av.upload_file(client, "admin", ov, hr_key, "", str(f), av.SAME_AS_FOLDER, None)
-    assert "already exists" in again
-    # non-admin cannot upload even when calling the view directly
-    denied = av.upload_file(client, "alice", ov, hr_key, "", str(f), av.SAME_AS_FOLDER, None)
-    assert "⚠️" in denied
+    msg, ok = av.upload_file(client, "admin", ov, hr_key, str(f), [], [])
+    assert not ok and "Tick at least one" in msg and not (root / "hr" / "rota.md").exists()
+    msg, ok = av.upload_file(client, "admin", ov, hr_key, str(f), ["group:hr"], [])
+    assert ok and "hr/rota.md" in msg and "Bob" in msg
+    assert "rota.md" not in (root / "hr" / "_acl.yaml").read_text()  # folder rule: unchanged
+    msg, ok = av.upload_file(client, "admin", ov, hr_key, str(f), ["group:hr"], [])
+    assert not ok and "already exists" in msg
+    msg, ok = av.upload_file(client, "alice", ov, hr_key, str(f), ["group:hr"], [])
+    assert not ok and "⚠️" in msg  # non-admin, even calling the view directly
 
     ov2 = av.load(client, "admin").overview
     assert ov2 is not None
     ov = ov2
-    form = av.folder_form(ov, hr_key)
-    assert any(r[0] == "rota.md" for r in form.rows)
-    change = av.make_change(ov, hr_key, False, [*form.default, "user:dave"], form.file_rules)
-    html, ok = av.run_preview(client, "admin", change, ov)
-    assert ok and "Dave" in html and "gains" in html
-    html, saved = av.run_save(client, "admin", change, ov)
+    info = av.folder_info(ov, hr_key)
+    assert ["rota.md", "Bob Okafor"] in info.rows and info.targets[0][1] == av.WHOLE_FOLDER
+    assert av.target_readers(ov, hr_key, "rota.md") == (["group:hr"], [])
+
+    # one file: give Dave access to rota.md only
+    change = av.make_change(ov, hr_key, "rota.md", ["group:hr"], ["user:dave"])
+    assert not isinstance(change, str) and change.files["rota.md"] == ["group:hr", "user:dave"]
+    html, changes = av.run_preview(client, "admin", change)
+    assert changes and "Dave" in html and "hr/rota.md" in html
+    html, saved = av.run_save(client, "admin", change)
     assert saved and "Saved" in html
-    html, saved = av.run_save(client, "admin", change, ov)  # stale version
+    html, saved = av.run_save(client, "admin", change)  # stale version
     assert not saved and "changed since" in html
+
+    # setting a file back to the folder's readers removes its own rule
+    ov3 = av.load(client, "admin").overview
+    back = av.make_change(ov3, hr_key, "rota.md", ["group:hr"], [])
+    assert not isinstance(back, str) and "rota.md" not in back.files
+    assert av.make_change(ov3, hr_key, av.WHOLE_FOLDER, [], []) == (
+        "Tick at least one group or person."
+    )
+    html, changes = av.run_preview(
+        client, "admin", av.make_change(ov3, hr_key, av.WHOLE_FOLDER, ["group:hr"], [])
+    )
+    assert not changes and "Nothing changes" in html
 
 
 def test_admin_renderers_escape_names() -> None:
@@ -579,10 +601,12 @@ def test_admin_renderers_escape_names() -> None:
     p = AclPreview(
         source_id="s<b>",
         folder="f<i>",
-        changes=[UserAccessChange(user_id="u", display_name="<script>", gains=[evil], loses=[])],
+        changes=[
+            UserAccessChange(user_id="u", display_name="<script>", gains=[evil], loses=[evil])
+        ],
         files_checked=1,
         manifest="default: [<x>]",
     )
-    html = av.render_preview(p, None)
-    assert "<img" not in html and "<script>" not in html and "<x>" not in html
-    assert "<img" not in av.file_rules_html(None, {evil: ["group:a"]})
+    html = av.render_preview(p)
+    assert "<img" not in html and "<script>" not in html
+    assert "will be able to read" in html and "will no longer be able to read" in html

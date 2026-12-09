@@ -294,7 +294,10 @@ API errors become generic tool errors ("not found", "invalid request",
   identity's own entries). Both reload when opened.
 - **Add data** and **Access** tabs (D57, admin only): upload a file to a
   folder (same rule as the folder, or chosen groups/people), and view or change
-  a folder's rules with a gains/losses preview before **Save**. Non-admins see
+  who can read the whole folder or one file, one change at a time: **Check the
+  change** lists who will gain or lose which files, then **Yes, save**. Reader
+  choices are groups (with members) plus single people in a closed section;
+  the admin group is not offered. Non-admins see
   only a view-only message; the overview is fetched per identity and cleared on
   identity change.
 - Changing the identity re-runs the search, Sources and Audit as the new user.

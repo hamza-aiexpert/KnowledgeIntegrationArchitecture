@@ -478,6 +478,9 @@ class AccessOverview(BaseModel):
     folders: list[AdminFolder]
     extensions: list[str]
     max_upload_bytes: int
+    admin_group: str = "admins"
+    """The group allowed to use the admin screens (its members read no documents
+    unless also in a reader group; the UI hides it as a reader choice)."""
 
 
 class AclChange(BaseModel):
