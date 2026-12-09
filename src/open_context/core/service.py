@@ -21,11 +21,16 @@ from open_context.core.audit import AuditLog
 from open_context.core.config import Settings
 from open_context.core.embeddings import build_embedder
 from open_context.core.feedback import FeedbackStore, FeedbackTargetNotFoundError
+from open_context.core.folder_admin import AdminConflictError, AdminRequestError, FolderAdmin
 from open_context.core.graph.reader import PgGraphReader
 from open_context.core.identity import IdentityDirectory, UnknownUserError
 from open_context.core.interfaces import AccessPolicy, DocumentReader, LLMProvider, Retriever
 from open_context.core.llm import LLMError, build_llm
 from open_context.core.models import (
+    AccessOverview,
+    AclChange,
+    AclChangeResult,
+    AclPreview,
     Answer,
     AuditEntry,
     DemoUser,
@@ -39,6 +44,8 @@ from open_context.core.models import (
     Identity,
     SearchResults,
     SourceStatus,
+    UploadRequest,
+    UploadResult,
 )
 from open_context.core.ontology import Ontology, load_ontology
 from open_context.core.policy import PrincipalOverlapPolicy
@@ -70,9 +77,19 @@ class AnswerUnavailableError(RuntimeError):
     """Answer generation is disabled or the LLM failed. The message is safe to show."""
 
 
+class ForbiddenError(PermissionError):
+    """The caller may not perform this admin action."""
+
+
+class ConflictError(RuntimeError):
+    """The target changed meanwhile or already exists. The message is safe to show."""
+
+
 __all__ = [
     "AnswerUnavailableError",
+    "ConflictError",
     "ContextService",
+    "ForbiddenError",
     "InvalidRequestError",
     "NotFoundError",
     "UnknownUserError",
@@ -100,6 +117,7 @@ class ContextService:
         llm: LLMProvider | None = None,
         graph: PgGraphReader | None = None,
         ontology: Ontology | None = None,
+        admin: FolderAdmin | None = None,
         on_close: Callable[[], None] = lambda: None,
     ) -> None:
         self._settings = settings
@@ -113,6 +131,7 @@ class ContextService:
         self._llm = llm
         self._graph = graph
         self._ontology = ontology
+        self._admin = admin or FolderAdmin(settings, directory)
         self._on_close = on_close
 
     @classmethod
@@ -539,3 +558,88 @@ class ContextService:
             returned_ids=[str(e.id) for e in entries],
         )
         return entries
+
+    # -- admin: adding files and changing access rules --------------------------------
+    #
+    # Only members of ``settings.admin.group`` may call these. They return file names
+    # and rules, never document content. Every call is audited, denials included.
+
+    def _admin_call(
+        self, user_id: str, action: str, channel: str, target: str, fn: Callable[[], T]
+    ) -> tuple[T, dict[str, object]]:
+        channel = _channel(channel)
+        target = target[:500]
+        identity = self._resolve(user_id, action, channel, target_id=target)
+        base: dict[str, object] = {
+            "user_id": identity.user_id,
+            "principals": self._policy.principals_for(identity),
+            "action": action,
+            "channel": channel,
+            "target_id": target,
+        }
+        if self._settings.admin.group not in identity.groups:
+            self._audit.record(**base, status="forbidden")  # type: ignore[arg-type]
+            raise ForbiddenError(
+                f"only members of the '{self._settings.admin.group}' group can do this"
+            )
+        try:
+            out, ms = self._timed(fn)
+        except AdminRequestError as e:
+            self._audit.record(**base, status="invalid")  # type: ignore[arg-type]
+            raise InvalidRequestError(str(e)) from None
+        except AdminConflictError as e:
+            self._audit.record(**base, status="conflict")  # type: ignore[arg-type]
+            raise ConflictError(str(e)) from None
+        except Exception:
+            self._audit.record(**base, status="error")  # type: ignore[arg-type]
+            log.exception("%s failed", action)
+            raise
+        base["duration_ms"] = ms
+        return out, base
+
+    def access_overview(self, user_id: str, channel: str = "api") -> AccessOverview:
+        """Folders, files and their access rules (admins only; no content)."""
+        out, base = self._admin_call(
+            user_id, "admin_access_overview", channel, "", self._admin.overview
+        )
+        ids = [f"{f.source_id}/{f.path}" for f in out.folders][:500]
+        self._audit.record(**base, status="ok", returned_ids=ids)  # type: ignore[arg-type]
+        return out
+
+    def preview_acl(self, user_id: str, change: AclChange, channel: str = "api") -> AclPreview:
+        """Who would gain or lose access if ``change`` were saved (admins only)."""
+        out, base = self._admin_call(
+            user_id,
+            "admin_preview_acl",
+            channel,
+            f"{change.source_id}/{change.folder}",
+            lambda: self._admin.preview(change),
+        )
+        self._audit.record(**base, status="ok", returned_ids=[c.user_id for c in out.changes])  # type: ignore[arg-type]
+        return out
+
+    def set_acl(self, user_id: str, change: AclChange, channel: str = "api") -> AclChangeResult:
+        """Save ``change`` to the folder's ``_acl.yaml`` (admins only, audited, backed up)."""
+        (preview, version, backup), base = self._admin_call(
+            user_id,
+            "admin_set_acl",
+            channel,
+            f"{change.source_id}/{change.folder}",
+            lambda: self._admin.apply(change),
+        )
+        self._audit.record(**base, status="ok", returned_ids=[c.user_id for c in preview.changes])  # type: ignore[arg-type]
+        log.info(
+            "access rules changed by %s for %s/%s", base["user_id"], change.source_id, change.folder
+        )
+        return AclChangeResult(preview=preview, version=version, backup=backup)
+
+    def upload(self, user_id: str, req: UploadRequest, channel: str = "api") -> UploadResult:
+        """Store a new file in a folder source (admins only). Never overwrites."""
+        folder = req.folder.strip().strip("/")
+        target = "/".join(p for p in (req.source_id, folder, req.filename) if p)
+        out, base = self._admin_call(
+            user_id, "admin_upload", channel, target, lambda: self._admin.upload(req)
+        )
+        self._audit.record(**base, status="ok", returned_ids=[out.path])  # type: ignore[arg-type]
+        log.info("file added by %s: %s/%s", base["user_id"], out.source_id, out.path)
+        return out

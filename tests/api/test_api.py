@@ -126,7 +126,7 @@ def test_sources_and_audit(client: TestClient) -> None:
 
 def test_demo_users_listed(client: TestClient) -> None:
     users = client.get("/v1/demo-users").json()
-    assert {u["user_id"] for u in users} == {"alice", "bob", "carol", "dave"}
+    assert {u["user_id"] for u in users} == {"admin", "alice", "bob", "carol", "dave"}
 
 
 def test_internal_errors_do_not_leak_details(

@@ -44,6 +44,15 @@ graph:
     max_chars: 20000
     out: ontology.proposed.yaml
 
+# "Add data" and "Access" tabs in the UI (and /v1/admin/* in the API). Only demo
+# users in this group may add files to folder sources or change their _acl.yaml.
+# Each replaced _acl.yaml is copied to backup_dir first. New files are ingested
+# by `oc watch` (or `oc ingest`), like files copied in by hand.
+admin:
+  group: admins
+  max_upload_mb: 20
+  backup_dir: acl_backups
+
 sources:
   - id: company-docs
     kind: folder

@@ -17,6 +17,7 @@ from fastapi.middleware.trustedhost import TrustedHostMiddleware
 from open_context.api_client import OpenContextClient
 from open_context.core.models import SearchHit
 from open_context.net import trusted_host_list
+from open_context.ui import admin_views as av
 from open_context.ui import views
 
 if TYPE_CHECKING:
@@ -162,6 +163,69 @@ def build_ui(client: OpenContextClient, propose: views.ProposeFn | None = None) 
             audit_tbl = gr.Dataframe(headers=views.AUDIT_HEADERS, interactive=False)
             audit_btn = gr.Button("Refresh")
 
+        # Admin tabs. The API decides who is an admin (403 otherwise) and checks
+        # every path and rule; these tabs show file names and rules, never content.
+        admin_state = gr.State(None)
+        with gr.Tab("Add data") as add_tab:
+            add_status = gr.Markdown()
+            with gr.Column(visible=False) as add_col:
+                gr.Markdown(
+                    "Add a document in three steps. Supported: "
+                    ".md, .txt, .html, .pdf, .docx, .xlsx. Existing files are never replaced."
+                )
+                with gr.Row():
+                    add_folder = gr.Dropdown(label="1. Folder", choices=[], value=None, scale=2)
+                    add_new = gr.Textbox(
+                        label="New subfolder inside it (optional)",
+                        placeholder="e.g. 2027 or maps/rotterdam",
+                        scale=2,
+                    )
+                add_rule = gr.HTML()
+                add_file = gr.File(label="2. File", file_count="single", type="filepath")
+                add_mode = gr.Radio(
+                    [av.SAME_AS_FOLDER, av.CHOOSE],
+                    value=av.SAME_AS_FOLDER,
+                    label="3. Who may read it?",
+                )
+                add_readers = gr.CheckboxGroup(
+                    label="Groups and people who may read it", choices=[], visible=False
+                )
+                add_btn = gr.Button("Add file", variant="primary")
+                add_result = gr.HTML()
+
+        with gr.Tab("Access") as acc_tab:
+            acc_status = gr.Markdown()
+            with gr.Column(visible=False) as acc_col:
+                acc_folder = gr.Dropdown(label="Folder", choices=[], value=None)
+                acc_summary = gr.HTML()
+                acc_tbl = gr.Dataframe(headers=av.ACCESS_HEADERS, interactive=False)
+                gr.Markdown("### Change who may read files in this folder")
+                acc_inherit = gr.Checkbox(
+                    label="Use the parent folder's rule (this folder gets no rule of its own)"
+                )
+                acc_default = gr.CheckboxGroup(
+                    label="Who may read the files in this folder (and subfolders without their "
+                    "own rule)",
+                    choices=[],
+                )
+                gr.Markdown("**Optional: a different rule for one file**")
+                acc_file = gr.Dropdown(label="File", choices=[], value=None)
+                acc_file_readers = gr.CheckboxGroup(label="Who may read this file", choices=[])
+                with gr.Row():
+                    acc_file_set = gr.Button("Give this file its own rule")
+                    acc_file_clear = gr.Button("Use the folder rule for this file")
+                acc_rules_html = gr.HTML()
+                file_rules = gr.State({})
+                previewed = gr.State(None)
+                gr.Markdown(
+                    "Nothing is saved until you press **Save**. Preview first: it lists who "
+                    "gains or loses access."
+                )
+                with gr.Row():
+                    acc_preview_btn = gr.Button("1. Preview changes")
+                    acc_save_btn = gr.Button("2. Save", variant="primary", interactive=False)
+                acc_result = gr.HTML()
+
         def do_search(
             user: str | None, q: str | None, n: float
         ) -> tuple[str, str, str, list[Any], str]:
@@ -198,6 +262,217 @@ def build_ui(client: OpenContextClient, propose: views.ProposeFn | None = None) 
 
         def load_audit(user: str | None) -> tuple[list[list[Any]], str]:
             return views.audit_rows(client, user)
+
+        # -- admin tabs ------------------------------------------------------------
+
+        def access_form(state: Any, key: str | None) -> tuple[Any, ...]:
+            ov = av.from_state(state)
+            form = av.folder_form(ov, key)
+            return (
+                form.summary_html,
+                form.rows,
+                gr.update(value=form.inherit, interactive=form.can_inherit),
+                gr.update(value=form.default),
+                gr.update(choices=form.file_names, value=None),
+                gr.update(value=[]),
+                form.file_rules,
+                av.file_rules_html(ov, form.file_rules),
+                gr.update(interactive=False),
+                None,
+            )
+
+        access_form_outputs = [
+            acc_summary,
+            acc_tbl,
+            acc_inherit,
+            acc_default,
+            acc_file,
+            acc_file_readers,
+            file_rules,
+            acc_rules_html,
+            acc_save_btn,
+            previewed,
+        ]
+
+        def admin_refresh(
+            user: str | None, add_key: str | None = None, acc_key: str | None = None
+        ) -> tuple[Any, ...]:
+            loaded = av.load(client, user)
+            ov = loaded.overview
+            folders = av.folder_choices(ov)
+            keys = {v for _, v in folders}
+            add_key = add_key if add_key in keys else None
+            acc_key = acc_key if acc_key in keys else None
+            people = av.principal_choices(ov)
+            state = av.overview_state(ov)
+            return (
+                state,
+                loaded.status,
+                gr.update(visible=loaded.is_admin),
+                gr.update(choices=folders, value=add_key),
+                gr.update(choices=people, value=[]),
+                av.folder_rule_html(ov, add_key),
+                "",
+                loaded.status,
+                gr.update(visible=loaded.is_admin),
+                gr.update(choices=folders, value=acc_key),
+                gr.update(choices=people),
+                gr.update(choices=people, value=[]),
+                "",
+                *access_form(state, acc_key),
+            )
+
+        admin_outputs = [
+            admin_state,
+            add_status,
+            add_col,
+            add_folder,
+            add_readers,
+            add_rule,
+            add_result,
+            acc_status,
+            acc_col,
+            acc_folder,
+            acc_default,
+            acc_file_readers,
+            acc_result,
+            *access_form_outputs,
+        ]
+
+        pos = {id(c): i for i, c in enumerate(admin_outputs)}
+
+        def do_upload(
+            user: str | None,
+            state: Any,
+            key: str | None,
+            new: str | None,
+            path: str | None,
+            mode: str | None,
+            readers: list[str] | None,
+            acc_key: str | None,
+        ) -> tuple[Any, ...]:
+            msg = av.upload_file(client, user, av.from_state(state), key, new, path, mode, readers)
+            ok = msg.startswith('<div class="oc-proposal">')
+            out = list(admin_refresh(user, key, acc_key))
+            out[pos[id(add_result)]] = msg
+            if not ok:  # keep the choices so the upload can be retried
+                out[pos[id(add_readers)]] = gr.update(value=readers or [])
+            return (*out, None if ok else gr.update(), "" if ok else gr.update())
+
+        def current_change(
+            state: Any, key: str | None, inherit: bool, default: list[str] | None, rules: Any
+        ) -> Any:
+            return av.make_change(av.from_state(state), key, bool(inherit), default, rules)
+
+        def do_preview(
+            user: str | None,
+            state: Any,
+            key: str | None,
+            inherit: bool,
+            default: list[str] | None,
+            rules: Any,
+        ) -> tuple[Any, ...]:
+            change = current_change(state, key, inherit, default, rules)
+            html, ok = av.run_preview(client, user, change, av.from_state(state))
+            snap = change.model_dump(mode="json") if ok and change is not None else None
+            return html, gr.update(interactive=ok), snap
+
+        def do_save(
+            user: str | None,
+            state: Any,
+            key: str | None,
+            inherit: bool,
+            default: list[str] | None,
+            rules: Any,
+            snap: Any,
+            add_key: str | None,
+        ) -> tuple[Any, ...]:
+            change = current_change(state, key, inherit, default, rules)
+            if change is None or snap != change.model_dump(mode="json"):
+                out: list[Any] = [gr.update() for _ in admin_outputs]
+                out[pos[id(acc_result)]] = (
+                    "<p>⚠️ The rules changed after the preview. Press Preview again.</p>"
+                )
+                out[pos[id(acc_save_btn)]] = gr.update(interactive=False)
+                out[pos[id(previewed)]] = None
+                return tuple(out)
+            html, _ = av.run_save(client, user, change, av.from_state(state))
+            out = list(admin_refresh(user, add_key, key))
+            out[pos[id(acc_result)]] = html
+            return tuple(out)
+
+        def edited() -> tuple[Any, Any]:
+            return gr.update(interactive=False), None
+
+        def set_file_rule(
+            state: Any, rules: Any, name: str | None, readers: list[str] | None
+        ) -> tuple[Any, ...]:
+            rules = dict(rules or {})
+            if name and readers:
+                rules[name] = list(readers)
+            return rules, av.file_rules_html(av.from_state(state), rules), *edited()
+
+        def clear_file_rule(state: Any, rules: Any, name: str | None) -> tuple[Any, ...]:
+            rules = dict(rules or {})
+            rules.pop(name or "", None)
+            return rules, av.file_rules_html(av.from_state(state), rules), *edited()
+
+        def pick_file(rules: Any, name: str | None) -> list[str]:
+            return list((rules or {}).get(name or "", []))
+
+        add_folder.change(
+            lambda s, k: av.folder_rule_html(av.from_state(s), k),
+            [admin_state, add_folder],
+            [add_rule],
+        )
+        add_mode.change(lambda m: gr.update(visible=m == av.CHOOSE), [add_mode], [add_readers])
+        add_btn.click(
+            do_upload,
+            [
+                identity,
+                admin_state,
+                add_folder,
+                add_new,
+                add_file,
+                add_mode,
+                add_readers,
+                acc_folder,
+            ],
+            [*admin_outputs, add_file, add_new],
+        )
+        acc_folder.input(access_form, [admin_state, acc_folder], access_form_outputs)
+        acc_inherit.input(edited, None, [acc_save_btn, previewed])
+        acc_default.input(edited, None, [acc_save_btn, previewed])
+        acc_file.input(pick_file, [file_rules, acc_file], [acc_file_readers])
+        acc_file_set.click(
+            set_file_rule,
+            [admin_state, file_rules, acc_file, acc_file_readers],
+            [file_rules, acc_rules_html, acc_save_btn, previewed],
+        )
+        acc_file_clear.click(
+            clear_file_rule,
+            [admin_state, file_rules, acc_file],
+            [file_rules, acc_rules_html, acc_save_btn, previewed],
+        )
+        change_inputs = [admin_state, acc_folder, acc_inherit, acc_default, file_rules]
+        acc_preview_btn.click(
+            do_preview, [identity, *change_inputs], [acc_result, acc_save_btn, previewed]
+        )
+        acc_save_btn.click(
+            do_save, [identity, *change_inputs, previewed, add_folder], admin_outputs
+        )
+        add_tab.select(
+            lambda u, a, c: admin_refresh(u, a, c),
+            [identity, add_folder, acc_folder],
+            admin_outputs,
+        )
+        acc_tab.select(
+            lambda u, a, c: admin_refresh(u, a, c),
+            [identity, add_folder, acc_folder],
+            admin_outputs,
+        )
+        # A new identity never keeps the previous identity's admin data on screen.
+        identity.change(lambda u: admin_refresh(u), [identity], admin_outputs)
 
         search_outputs = [answer_html, status, hidden, hits_state, last_query]
         search_btn.click(do_search, [identity, query, k], search_outputs)

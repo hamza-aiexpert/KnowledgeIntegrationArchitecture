@@ -32,6 +32,7 @@ not see ever leaves the server.
 | Audit log and feedback | Built |
 | Ontology and knowledge graph (entities, relations, mentions) with the all-sources access rule | Built |
 | Automatic re-ingest when files, rows or config change (`oc watch`) | Built |
+| Add files and set who may read them from the web UI, with a gains/losses preview (admin only) | Built |
 | Ontology suggestions: from the schema, from new documents (local LLM), OWL exchange with TrustGraph/Protégé | Built; suggestions are never applied automatically |
 | Golden evaluation with permission-violation checks | Built: 0 violations |
 | One-click Windows launcher | Built |

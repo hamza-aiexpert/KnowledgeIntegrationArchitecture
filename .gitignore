@@ -27,3 +27,6 @@ config/ontology.proposed.yaml
 
 # OWL/Turtle export for TrustGraph (regenerate with `oc ontology export`)
 config/ontology.owl
+
+# Backups of _acl.yaml files replaced from the Access tab
+config/acl_backups/

@@ -21,6 +21,10 @@ _EXT_TO_MEDIA = {
 }
 
 
+SUPPORTED_EXTENSIONS = tuple(sorted(_EXT_TO_MEDIA))
+"""File extensions a folder source ingests."""
+
+
 def media_type_for(path: PurePath) -> str | None:
     """Media type for a file name, or None if unsupported."""
     return _EXT_TO_MEDIA.get(path.suffix.lower())
@@ -49,4 +53,9 @@ class ParserRegistry:
         raise UnsupportedMediaTypeError(media_type)
 
 
-__all__ = ["ParserRegistry", "UnsupportedMediaTypeError", "media_type_for"]
+__all__ = [
+    "SUPPORTED_EXTENSIONS",
+    "ParserRegistry",
+    "UnsupportedMediaTypeError",
+    "media_type_for",
+]

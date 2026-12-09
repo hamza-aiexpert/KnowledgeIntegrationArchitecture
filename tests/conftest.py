@@ -154,6 +154,7 @@ def two_source_settings(db_url: str, docs: Path, pg_source: dict[str, object]) -
             "database": {"url": db_url},
             "embedding": {"provider": "fake", "dim": 384},
             "identity": {"directory": str(SAMPLE_DOCS.parent / "users.yaml")},
+            "admin": {"backup_dir": str(docs.parent / "acl_backups")},
             "sources": [
                 {"id": "company-docs", "kind": "folder", "path": str(docs)},
                 pg_source,
@@ -185,7 +186,11 @@ def apply_sample_mtimes(docs: Path) -> None:
 
 def copy_text_docs(dest: Path) -> Path:
     """Copy the sample docs (text formats only: fast, no Docling) with sample mtimes."""
-    shutil.copytree(SAMPLE_DOCS, dest, ignore=shutil.ignore_patterns("*.pdf", "*.docx"))
+    # facilities/ is the hands-on folder for trying new data (docs/sample_data.md);
+    # it is left out so the fixture's expected counts stay fixed.
+    shutil.copytree(
+        SAMPLE_DOCS, dest, ignore=shutil.ignore_patterns("*.pdf", "*.docx", "facilities")
+    )
     apply_sample_mtimes(dest)
     return dest
 
@@ -209,6 +214,7 @@ def ingested_settings(db_url: str, docs: Path) -> Settings:
             "database": {"url": db_url},
             "embedding": {"provider": "fake", "dim": 384},
             "identity": {"directory": str(SAMPLE_DOCS.parent / "users.yaml")},
+            "admin": {"backup_dir": str(docs.parent / "acl_backups")},
             "sources": [
                 {"id": "company-docs", "kind": "folder", "path": str(docs), "stale_after_days": 365}
             ],

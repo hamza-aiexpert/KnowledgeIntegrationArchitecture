@@ -13,3 +13,8 @@ users:
   dave:
     display_name: Dave Kim (External Contractor)
     groups: [contractors]
+  # Data steward: may add files and change access rules in the UI (admin.group
+  # in config/open_context.yaml). Reads no documents itself: it is in no reader group.
+  admin:
+    display_name: Admin (Data Steward)
+    groups: [admins]

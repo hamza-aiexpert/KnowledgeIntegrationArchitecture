@@ -334,6 +334,39 @@ nothing loads a candidate automatically.
 
 ---
 
+### 4.7 Admin: adding files and changing access from the UI
+
+```
+ UI "Add data" / "Access" tab ──► API /v1/admin/* ──► ContextService
+                                                        │ caller in admin.group?  no → 403 (audited)
+                                                        ▼
+                                                   FolderAdmin (core/folder_admin.py)
+   overview: folders, files, rules, readers (names only, never content)
+   preview:  FolderConnector with the proposed _acl.yaml swapped in → who gains / loses
+   save:     version (hash) matches? → back up old _acl.yaml → atomic write
+   upload:   safe name and path, supported type, size limit, never overwrite
+             → write the rule first → then the file
+                                                        │
+                                                        ▼
+                                  oc watch sees the change → normal ingest (4.1, 4.5)
+```
+
+- The admin is a demo identity in the `admins` group (configurable as
+  `admin.group`), and is in no reader group. The admin screens return file
+  names and rules, never document text.
+- Previews use the same ACL resolution as ingestion, so what the preview says
+  is what the next ingest does.
+- A save is refused (`409`) if the `_acl.yaml` changed since it was loaded. The
+  old file is copied to `admin.backup_dir` (`config/acl_backups/`) first.
+- Writes use a dot-prefixed temporary file and a rename. The connector skips
+  dotfiles, so a half-written file is never ingested.
+- An upload's rule is written before the file, so the file is never readable
+  under a wider rule. If a folder has no `_acl.yaml` of its own and one file
+  gets a special rule, the new manifest copies the inherited default so the
+  other files keep their access.
+- Nothing is ingested here: the watcher (or `oc ingest`) applies the change, with
+  all its fail-closed rules. Until then search uses the previous rules.
+
 ## 5. Identity and permissions in detail
 
 ```
@@ -433,6 +466,7 @@ A list of every open-source component and its license is in
 | The UI process never *receives* hidden content (recorded HTTP traffic) | `tests/ui/test_ui.py` |
 | Graph intersection rule, including an entity built from sources with different ACLs | `tests/permissions/test_graph_leaks.py` |
 | Watcher: new, changed and deleted files and rows, ACL changes, broken sources, the lock, log content | `tests/integration/test_watch.py` |
+| Admin tabs: non-admins get 403 and change nothing, path traversal, no overwrite, rule-before-file, inherited default kept, preview matches ingest, version conflicts, backups, audit, no content returned | `tests/unit/test_folder_admin.py`, `tests/api/test_admin_api.py`, `tests/ui/test_ui.py` |
 | Golden evaluation: retrieval quality, staleness flags and **permission violations** | `oc eval`, `eval/golden.yaml`, [eval_results.md](eval_results.md) |
 | Mutation checks by hand: removing an ACL filter or widening the graph rule makes the suites fail | decisions D17, D48 |
 

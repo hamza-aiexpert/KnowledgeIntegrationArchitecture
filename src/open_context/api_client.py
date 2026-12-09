@@ -13,6 +13,10 @@ import httpx
 from pydantic import TypeAdapter
 
 from open_context.core.models import (
+    AccessOverview,
+    AclChange,
+    AclChangeResult,
+    AclPreview,
     Answer,
     AuditEntry,
     DemoUser,
@@ -23,6 +27,8 @@ from open_context.core.models import (
     GraphSchema,
     SearchResults,
     SourceStatus,
+    UploadRequest,
+    UploadResult,
 )
 
 M = TypeVar("M")
@@ -48,6 +54,14 @@ class ApiUnavailableError(ApiError):
     """503: answer generation is off or the LLM failed (message is safe to show)."""
 
 
+class ApiForbiddenError(ApiError):
+    """403: the caller may not do this (admin actions)."""
+
+
+class ApiConflictError(ApiError):
+    """409: the target changed meanwhile or already exists."""
+
+
 def _raise_for(resp: httpx.Response) -> None:
     if resp.is_success:
         return
@@ -62,8 +76,12 @@ def _raise_for(resp: httpx.Response) -> None:
         pass
     if resp.status_code == 401:
         raise ApiAuthError(detail)
+    if resp.status_code == 403:
+        raise ApiForbiddenError(detail)
     if resp.status_code == 404:
         raise ApiNotFoundError(detail)
+    if resp.status_code == 409:
+        raise ApiConflictError(detail)
     if resp.status_code == 422:
         raise ApiInvalidRequestError(detail)
     if resp.status_code == 503:
@@ -88,6 +106,11 @@ _USERS = TypeAdapter(list[DemoUser])
 _ENTITIES = TypeAdapter(EntitySearchResults)
 _ENTITY = TypeAdapter(EntityView)
 _SCHEMA = TypeAdapter(GraphSchema)
+_OVERVIEW = TypeAdapter(AccessOverview)
+_PREVIEW = TypeAdapter(AclPreview)
+_ACL_RESULT = TypeAdapter(AclChangeResult)
+_UPLOAD = TypeAdapter(UploadResult)
+UPLOAD_TIMEOUT_S = 120.0
 
 
 def _entity_body(query: str, type_name: str | None, k: int | None) -> dict[str, Any]:
@@ -268,10 +291,47 @@ class OpenContextClient:
         )
         return _parse(_AUDIT, r)
 
+    # -- admin ----------------------------------------------------------------------
+
+    def access_overview(self, caller: str) -> AccessOverview:
+        """GET /v1/admin/access."""
+        r = self._http.get("/v1/admin/access", headers=_headers(caller, self._name))
+        return _parse(_OVERVIEW, r)
+
+    def preview_acl(self, caller: str, change: AclChange) -> AclPreview:
+        """POST /v1/admin/access/preview."""
+        r = self._http.post(
+            "/v1/admin/access/preview",
+            json=change.model_dump(mode="json"),
+            headers=_headers(caller, self._name),
+        )
+        return _parse(_PREVIEW, r)
+
+    def set_acl(self, caller: str, change: AclChange) -> AclChangeResult:
+        """PUT /v1/admin/access."""
+        r = self._http.put(
+            "/v1/admin/access",
+            json=change.model_dump(mode="json"),
+            headers=_headers(caller, self._name),
+        )
+        return _parse(_ACL_RESULT, r)
+
+    def upload(self, caller: str, req: UploadRequest) -> UploadResult:
+        """POST /v1/admin/upload."""
+        r = self._http.post(
+            "/v1/admin/upload",
+            json=req.model_dump(mode="json"),
+            headers=_headers(caller, self._name),
+            timeout=UPLOAD_TIMEOUT_S,
+        )
+        return _parse(_UPLOAD, r)
+
 
 __all__ = [
     "ApiAuthError",
+    "ApiConflictError",
     "ApiError",
+    "ApiForbiddenError",
     "ApiInvalidRequestError",
     "ApiNotFoundError",
     "ApiUnavailableError",

@@ -137,6 +137,19 @@ class ProposalConfig(BaseModel):
     """Candidate file. None: ``ontology.proposed.yaml`` next to ``ontology``."""
 
 
+class AdminConfig(BaseModel):
+    """Admin actions in the UI/API: uploading files and editing ``_acl.yaml``.
+
+    Allowed only to demo users in ``group``. This is a demo identity, not
+    authentication, so these actions are as safe as the local-only binding.
+    """
+
+    group: str = Field(default="admins", pattern=r"^[a-z0-9][a-z0-9._-]*$")
+    max_upload_mb: int = Field(default=20, ge=1, le=200)
+    backup_dir: Path = Path("acl_backups")
+    """Where a copy of every replaced ``_acl.yaml`` is kept (outside the sources)."""
+
+
 class GraphConfig(BaseModel):
     """Knowledge graph built from ingested rows (see ``core/ontology.py``)."""
 
@@ -267,6 +280,7 @@ class Settings(BaseModel):
     identity: IdentityConfig = Field(default_factory=IdentityConfig)
     llm: LLMConfig = Field(default_factory=LLMConfig)
     graph: GraphConfig = Field(default_factory=GraphConfig)
+    admin: AdminConfig = Field(default_factory=AdminConfig)
     sources: list[SourceConfig] = Field(default_factory=list)
 
     def source(self, source_id: str) -> SourceConfig:
@@ -320,6 +334,7 @@ def load_settings(path: Path | None = None) -> Settings:
     settings.identity.directory = _resolve(base, settings.identity.directory)
     if settings.graph.ontology is not None:
         settings.graph.ontology = _resolve(base, settings.graph.ontology)
+    settings.admin.backup_dir = _resolve(base, settings.admin.backup_dir)
     if settings.graph.proposal.out is not None:
         settings.graph.proposal.out = _resolve(base, settings.graph.proposal.out)
     for s in settings.sources:

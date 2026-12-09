@@ -423,3 +423,126 @@ class GraphBuildReport(BaseModel):
     mentions: int = 0
     issues: list[str] = Field(default_factory=list)
     """Rows or links skipped because they break the ontology."""
+
+
+# -- admin: uploads and access rules (folder sources) ---------------------------------
+
+
+class PrincipalInfo(BaseModel):
+    """A group or user that can be put in an ACL, with who it covers."""
+
+    id: Principal
+    kind: Literal["group", "user"]
+    label: str
+    members: list[str]
+    """Display names of the demo users this principal covers."""
+
+
+class AdminFile(BaseModel):
+    """One ingestible file in a folder and who may read it."""
+
+    name: str
+    acl: list[str]
+    rule: Literal["file", "folder", "inherited", "none"]
+    """``file``: its own entry in this folder's ``_acl.yaml``; ``folder``: this
+    folder's default; ``inherited``: a parent folder's default; ``none``: no rule
+    covers it, so nobody may read it."""
+    rule_from: str | None = None
+    """Folder (relative to the source root) whose ``_acl.yaml`` decided, if any."""
+    readers: list[str]
+    """Demo user ids who may read it."""
+
+
+class AdminFolder(BaseModel):
+    """A folder of a folder source, with its access rules."""
+
+    source_id: str
+    path: str
+    """Relative to the source root; ``""`` is the root itself."""
+    has_manifest: bool
+    default: list[str]
+    """Rule for files without their own entry (own or inherited)."""
+    default_from: str | None
+    """Folder whose ``_acl.yaml`` sets ``default``; None: no rule (nobody)."""
+    file_rules: dict[str, list[str]]
+    """Per-file entries of this folder's own ``_acl.yaml``."""
+    files: list[AdminFile]
+    version: str
+    """Fingerprint of this folder's ``_acl.yaml`` (``none`` if it has none)."""
+
+
+class AccessOverview(BaseModel):
+    """Everything the admin screens need: folders, rules and principals."""
+
+    principals: list[PrincipalInfo]
+    folders: list[AdminFolder]
+    extensions: list[str]
+    max_upload_bytes: int
+
+
+class AclChange(BaseModel):
+    """A new ``_acl.yaml`` for one folder (the whole file, not a patch)."""
+
+    source_id: str = Field(min_length=1, max_length=100)
+    folder: str = Field(default="", max_length=500)
+    inherit: bool = False
+    """True: remove this folder's ``_acl.yaml`` so a parent's rule applies
+    (``default`` and ``files`` must then be empty)."""
+    default: list[Principal] = Field(default_factory=list, max_length=50)
+    files: dict[str, list[Principal]] = Field(default_factory=dict, max_length=500)
+    version: str = Field(min_length=1, max_length=80)
+    """The ``version`` the change was made against; a different current version
+    means someone else changed the file, and the change is refused."""
+
+
+class UserAccessChange(BaseModel):
+    """What one demo user gains and loses with a change."""
+
+    user_id: str
+    display_name: str
+    gains: list[str]
+    loses: list[str]
+
+
+class AclPreview(BaseModel):
+    """The effect of an ``AclChange`` before it is saved."""
+
+    source_id: str
+    folder: str
+    changes: list[UserAccessChange]
+    """Only users whose access changes."""
+    files_checked: int
+    manifest: str | None
+    """The ``_acl.yaml`` text that would be written (None: the file is removed)."""
+
+
+class AclChangeResult(BaseModel):
+    """A saved access change."""
+
+    preview: AclPreview
+    version: str
+    backup: str | None
+    """File name of the backup of the replaced ``_acl.yaml``, if there was one."""
+
+
+class UploadRequest(BaseModel):
+    """One file to add to a folder source."""
+
+    source_id: str = Field(min_length=1, max_length=100)
+    folder: str = Field(default="", max_length=500)
+    filename: str = Field(min_length=1, max_length=150)
+    content_base64: str = Field(min_length=1, max_length=280_000_000)
+    """Base64 of the file; the size limit is ``admin.max_upload_mb``."""
+    acl: list[Principal] | None = Field(default=None, max_length=50)
+    """Who may read it. None: the folder's current rule."""
+
+
+class UploadResult(BaseModel):
+    """A stored upload (it is ingested by ``oc watch`` or ``oc ingest``)."""
+
+    source_id: str
+    path: str
+    acl: list[str]
+    readers: list[str]
+    folder_created: bool
+    acl_file_changed: bool

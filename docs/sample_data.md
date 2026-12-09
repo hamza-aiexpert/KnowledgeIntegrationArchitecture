@@ -28,6 +28,11 @@ groups.
 | `bob` | Bob Okafor, HR Manager | `hr`, `all-staff` |
 | `carol` | Carol Diaz, CFO | `finance`, `executives`, `all-staff` |
 | `dave` | Dave Kim, External Contractor | `contractors` |
+| `admin` | Admin (Data Steward) | `admins` |
+
+`admin` is in no reader group, so it sees no documents. It is the only identity
+that may use the **Add data** and **Access** tabs (`admin.group` in
+`config/open_context.yaml`; decision D57).
 
 ### What each user can see
 
@@ -40,6 +45,10 @@ the user):
 | bob | 12 | 11 |
 | carol | 14 | 15 |
 | dave | 5 | 6 |
+| admin | 0 | 0 |
+
+These counts are without the `facilities/` folder (below), which adds 3
+documents: alice +2, bob +2, carol +3, dave +1.
 
 Three documents are visible to nobody: `legacy/unassigned_notes.md` (no
 `_acl.yaml`), plus the `sales.leads` row and its schema document (no `acl` in
@@ -62,6 +71,7 @@ that no `_acl.yaml` covers is visible to nobody.
 | `policies/` | `group:all-staff` | none |
 | `public/` | `group:all-staff`, `group:contractors` | none |
 | `legacy/` | **no `_acl.yaml`** | nobody can see it |
+| `facilities/` | `group:all-staff` | `visitor_and_contractor_access.md`: all-staff, contractors; `office_relocation_plan_2027.md`: finance, executives |
 
 ### Documents
 
@@ -89,6 +99,18 @@ older than 365 days is **stale**.
 | `finance/q3_2026_financials.pdf` | PDF (2 pages) | Q3 revenue EUR 7.4 M (+18%), gross margin 41%, cash EUR 12.1 M, runway 26 months | carol | 20 d |
 | `exec/acquisition_plan_project_falcon.md` | Markdown | Planned acquisition of a lidar start-up, signing March 2027, about EUR 22 M | carol | 20 d |
 | `legacy/unassigned_notes.md` | Markdown | Notes with no access manifest | **nobody** | 20 d |
+
+### Facilities folder (for trying new data)
+
+Three Markdown files added later to try adding data and the watcher. They name
+no graph entity, so they change search results but not the knowledge graph. The
+test fixtures leave this folder out, so test counts do not include it.
+
+| File | Content | Visible to | Canary |
+|---|---|---|---|
+| `facilities/parking_and_building_access.md` | Badges, 42 parking spaces, EV chargers, bicycle room | alice, bob, carol | `OC-CANARY-FACILITIES-PARKING` |
+| `facilities/visitor_and_contractor_access.md` | Visitor passes, orange contractor badge, guest Wi-Fi | alice, bob, carol, dave | `OC-CANARY-FACILITIES-CONTRACTOR` |
+| `facilities/office_relocation_plan_2027.md` | Confidential move in September 2027, budget EUR 536,250 | carol | `OC-CANARY-FACILITIES-RELOCATION` |
 
 ### Extra PDF test data
 

@@ -32,11 +32,13 @@ SNIPPET_CHARS = 600
 
 
 def identity_choices(client: OpenContextClient) -> list[tuple[str, str]]:
-    """(label, user_id) pairs for the identity selector."""
-    return [
-        (f"{u.display_name}: groups {', '.join(u.groups) or 'none'}", u.user_id)
-        for u in client.demo_users()
-    ]
+    """(label, user_id) pairs for the identity selector.
+
+    Admin-only identities are listed last so the UI starts as an ordinary reader
+    (display order only: the API decides who is an admin).
+    """
+    users = sorted(client.demo_users(), key=lambda u: list(u.groups) == ["admins"])
+    return [(f"{u.display_name}: groups {', '.join(u.groups) or 'none'}", u.user_id) for u in users]
 
 
 def hidden_notice(hidden_count: int | None) -> str:

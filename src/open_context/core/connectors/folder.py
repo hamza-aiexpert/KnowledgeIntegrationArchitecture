@@ -70,6 +70,14 @@ class FolderConnector:
                 self._manifests[folder] = None
         return self._manifests[folder]
 
+    def manifest_for(self, folder: Path) -> AclManifest | None:
+        """The ``_acl.yaml`` of ``folder`` itself (None if it has none)."""
+        return self._manifest(folder)
+
+    def assume_manifest(self, folder: Path, manifest: AclManifest | None) -> None:
+        """Resolve ACLs as if ``folder``'s ``_acl.yaml`` were ``manifest`` (for previews)."""
+        self._manifests[folder] = manifest
+
     def acl_for(self, file: Path) -> tuple[str, ...]:
         """Resolve the ACL of ``file`` (see module docstring)."""
         folder = file.parent

@@ -40,7 +40,7 @@ never touches the configured ontology.
 | Area | Status |
 |---|---|
 | Phase 1 slices 1–9 | Built and committed locally (9 slice commits, then the graph, watch, drafting and docs changes) |
-| Tests | 498 collected: 495 pass, 3 skipped (Docling tests, opt-in with `OC_RUN_ML=1`); run on 2026-12-08 with the test database |
+| Tests | 558 collected: 555 pass, 3 skipped (Docling tests, opt-in with `OC_RUN_ML=1`); run on 2026-12-08 with the test database |
 | Lint / format / types | `ruff check`, `ruff format --check`, `mypy --strict`: clean |
 | Eval (real model) | 37/37 cases, hit@5 27/27, MRR 0.948, **0 permission violations** |
 | uv (non-Docker) path | Run live: API, MCP over streamable HTTP, UI, ingest, eval |
@@ -53,11 +53,12 @@ never touches the configured ontology.
 | Ontology proposals from new documents (added after Phase 1) | Built (D54): `oc ontology propose` sends only chunks not proposed before (content hashes in `ontology_proposal_state`) to local Ollama and writes a validated candidate (`ontology.proposed.yaml`). `graph.proposal.enabled` makes `oc watch` run it after a re-ingest. Never applied; proposed types have no mapping, so they build no entities until a source table maps to them |
 | UI ontology diagram and propose button (added after Phase 1) | Built (D55): the **Knowledge graph** tab draws the caller's visible ontology as SVG from `GET /v1/graph/schema` and offers **Propose ontology from new data**, which runs the D54 pass in the `oc ui` process and shows counts, new names, candidate path and notes. Disabled when `oc ui` starts without settings or a database URL; failures are shown in the tab; never applies |
 | Spreadsheet ingestion (added after Phase 1) | Built (D56): `.xlsx` files in a folder source are parsed by Docling into Markdown tables and become searchable/answerable documents with normal ACLs and freshness (e.g. the party budget answers "photography $2,950"). They add no graph entities; the graph still needs Postgres mappings (D54) |
+| Admin data and access tabs (added after Phase 1) | Built (D57): **Add data** uploads a file into a folder source and **Access** edits a folder's `_acl.yaml` with a per-user gains/losses preview, version check and backup. Only the `admins` group (demo user `admin`, who reads no documents) may use them; everyone else gets 403/view-only. Changes are ingested by `oc watch` |
 | LLM answers (added after Phase 1) | Built (D44, D46): local Ollama for answers and the optional ontology review; OpenAI is not configured. Run live against Ollama `qwen2.5:7b` |
 
 ### 2.1 Work completed, in order
 
-24 commits on `main`, then uncommitted work in the working tree.
+28 commits on `main`.
 
 | Stage | What was built | Commits / decisions |
 |---|---|---|
@@ -69,7 +70,8 @@ never touches the configured ontology.
 | **Knowledge graph** | YAML ontology; graph built at ingest; entities/relations visible only if every source is; API, MCP and UI access | `ebf753e`, D47–D49 |
 | **Automatic re-ingest** | `oc watch` detects changed files, rows and config and re-ingests; launcher starts it | `f0cc7fc`, D50 |
 | **Ontology authoring** | Draft from the database schema, optional local-LLM naming review; OWL/Turtle exchange with TrustGraph/Protégé and its testing guide | `d679177`–`2b48a02`, D51–D53 |
-| **Working tree (uncommitted)** | Ontology proposals from new documents (CLI, watcher, UI button); ontology diagram in the UI; `.xlsx` ingestion; four extra test PDFs with their golden set; API/MCP smoke-test scripts; UI walkthrough recording; user guide and architecture docs | D54–D56 |
+| **Ontology from new data, docs** | Ontology proposals from new documents (CLI, watcher, UI button); ontology diagram in the UI; `.xlsx` ingestion; four extra test PDFs with their golden set; API/MCP smoke-test scripts; UI walkthrough recording; user guide and architecture docs | `f2325f5`, `6b4905c`, `86c2bc6`, D54–D56 |
+| **Admin data and access** | Admin **Add data** and **Access** tabs over `/v1/admin/*` (`core/folder_admin.py`), `admin` demo user, `facilities/` sample folder | D57 |
 
 ## 3. Architecture
 
@@ -236,8 +238,15 @@ Identity header `X-OC-User` (required except for `/health` and
 | `POST /v1/entities/search` | `{query (1–1000), type?, k (1–50, default 10)}` → visible entities + `hidden_count` |
 | `GET /v1/entities/{id}` | Entity with properties, sources, relations, mentions (with citations), hidden counts; 404 if missing or forbidden |
 | `GET /v1/graph/schema` | Types and relations the caller can see at least one instance of |
+| `GET /v1/admin/access` | Admin only: folders, files, rules, readers; no content |
+| `POST /v1/admin/access/preview` | Admin only: per-user gains/losses of a new `_acl.yaml`; saves nothing |
+| `PUT /v1/admin/access` | Admin only: save a folder's `_acl.yaml`; 409 if its `version` changed; old file backed up |
+| `POST /v1/admin/upload` | Admin only: one new file (base64); 201; 409 if the name exists |
 
-Errors: 401 (missing or unknown user), 404, 422, 500 with only
+Admin routes return 403 for callers outside `admin.group` (audited). There are
+no MCP tools for them.
+
+Errors: 401 (missing or unknown user), 403, 404, 409, 422, 500 with only
 `"internal error"` (no details). Unexpected `Host` header: 400.
 
 ### MCP server (`oc mcp`)
@@ -283,6 +292,11 @@ API errors become generic tool errors ("not found", "invalid request",
   entity to follow it) and the passages that mention it, plus hidden counts.
 - **Sources** tab (counts for the current identity) and **Audit** tab (the
   identity's own entries). Both reload when opened.
+- **Add data** and **Access** tabs (D57, admin only): upload a file to a
+  folder (same rule as the folder, or chosen groups/people), and view or change
+  a folder's rules with a gains/losses preview before **Save**. Non-admins see
+  only a view-only message; the overview is fetched per identity and cleared on
+  identity change.
 - Changing the identity re-runs the search, Sources and Audit as the new user.
 - Gradio analytics off unless `GRADIO_ANALYTICS_ENABLED=True`; run history off
   (`/gradio_api/runs` → 404); Gradio's own MCP server off; `show_error=False`.

@@ -119,7 +119,7 @@ Open http://127.0.0.1:7860.
 ### Pick who you are
 
 The **Demo identity** selector at the top decides whose permissions apply. The
-sample company has four people:
+sample company has four people, plus an admin:
 
 | User | Groups | Can see, for example |
 |---|---|---|
@@ -127,6 +127,7 @@ sample company has four people:
 | Bob | hr, all-staff | salary bands, HR investigations, benefits |
 | Carol | finance, executives, all-staff | budgets, financials, contracts, everything above |
 | Dave | contractors | public docs, the onboarding checklist, the product catalog |
+| Admin (Data Steward) | admins | no documents; can add files and change access (tabs below) |
 
 This is a demo identity, not a login: it exists to show permissions working.
 See [sample_data.md](sample_data.md) for the full list.
@@ -168,9 +169,55 @@ contracts, Dave sees only products.
 - **Audit**: the current identity's own recent calls (from the UI, MCP or API),
   with how many results were returned and how many were hidden.
 
+### Add data and Access tabs (admin only)
+
+These two tabs let you add documents and decide who may read them without
+editing any file by hand. Pick **Admin (Data Steward)** as the identity; anyone
+else sees only a "view-only" message. The admin reads no documents: these tabs
+show file names and rules, never content.
+
+**Add data** (three steps):
+
+1. **Folder**: pick where the file goes, for example `company-docs / facilities`.
+   Under it you see who can already read files there. To make a new folder,
+   type its name in **New subfolder inside it**.
+2. **File**: drop or choose one file (`.md`, `.txt`, `.html`, `.pdf`, `.docx`,
+   `.xlsx`; at most 20 MB). A file with the same name is never replaced: rename
+   yours instead.
+3. **Who may read it**: keep **Same as the folder**, or pick **Choose groups and
+   people** and tick them. Each group shows its members, so you can see who you
+   are choosing.
+
+Press **Add file**. The message says where the file went and who can read it.
+It becomes searchable within about a minute (the watcher picks it up), or after
+`oc ingest`.
+
+**Access**:
+
+1. Pick a folder. The table lists every file, who can read it, where that rule
+   comes from (its own rule, this folder, or a parent folder) and which demo
+   users that means.
+2. Change the rule: tick who may read the files in this folder, or tick **Use the
+   parent folder's rule**. For one file that needs a different rule, pick it
+   under **Optional: a different rule for one file**, tick its readers and press
+   **Give this file its own rule** (or **Use the folder rule for this file** to
+   remove its exception).
+3. Press **1. Preview changes**. Nothing is saved yet. You see, per person, which
+   files they would gain or lose, and the exact `_acl.yaml` that will be written.
+4. If that is what you want, press **2. Save**. Save is only enabled right after
+   a preview of exactly these settings; change anything and you must preview
+   again.
+
+Every save keeps a copy of the old `_acl.yaml` in `config\acl_backups\` and is
+recorded in the Audit tab. If someone else changed the same folder's rules after
+you opened it, the save is refused: reopen the folder and try again. New rules
+apply to search after the next ingest (about a minute with the watcher).
+
 ---
 
 ## 4. Add your own documents
+
+The easiest way is the **Add data** tab (section 3, admin only). To do it by hand:
 
 1. Put the file in a folder of a configured folder source. In the sample setup
    that is `sample_data\docs` and its subfolders.
@@ -219,6 +266,10 @@ then appears in the **Sources** tab.
 ---
 
 ## 5. Control who sees what
+
+For folders, the **Access** tab (section 3, admin only) does all of this for you
+and shows who gains or loses access before saving. This section explains the
+file it writes.
 
 ### Folders: `_acl.yaml`
 
@@ -444,9 +495,15 @@ Invoke-RestMethod http://127.0.0.1:8000/v1/entities/Customer:3 -Headers $h
 | `GET /v1/entities/{id}` | One entity |
 | `GET /v1/graph/schema` | Types and relations you can see |
 | `GET /v1/demo-users`, `GET /health` | Identities, liveness |
+| `GET /v1/admin/access` | Admin: folders, files, rules and readers (no content) |
+| `POST /v1/admin/access/preview` | Admin: who gains or loses access with a new `_acl.yaml` |
+| `PUT /v1/admin/access` | Admin: save a folder's `_acl.yaml` (`409` if it changed meanwhile) |
+| `POST /v1/admin/upload` | Admin: add one file `{source_id, folder, filename, content_base64, acl?}` |
 
 `401`: missing or unknown user. `404`: not found **or** not allowed (the two look
-the same on purpose).
+the same on purpose). `403`: an admin route called by someone outside the
+`admins` group. `409`: the file name already exists, or the rules changed since
+you loaded them.
 
 ---
 
@@ -501,6 +558,10 @@ launcher re-creates everything on the next run).
 | A new file does not appear | No `_acl.yaml` covers it, or you are a user it does not include | Add or fix `_acl.yaml`; check with a user who should see it |
 | A new file still does not appear after 2 minutes | The watcher is not running, or the format is not supported | Check `logs\watch.log`; run `oc ingest` and read its output |
 | "ABORTED AclManifestError" in the logs | A broken `_acl.yaml` | Fix the YAML; the watcher retries when the file changes |
+| Add data / Access say "Only the admin demo identity…" | A non-admin identity is selected | Pick **Admin (Data Steward)** |
+| Add data or Access tab is missing | The launcher or `oc ui` is still the old version | Close the launcher and start it again |
+| Save says the rules "were changed since you loaded them" | Someone (or a hand edit) changed that `_acl.yaml` | Pick the folder again, redo the change, preview, save |
+| Access changes do not show in search yet | The watcher has not re-ingested | Wait about a minute, or run `oc ingest` |
 | **Answer with LLM** shows a ⚠️ error | Ollama is not running or the model is missing | Start Ollama; `ollama pull qwen2.5:7b` |
 | The propose button is greyed out | The UI was started without the `.env` settings | Start it with `uv run --env-file .env oc ui` (the launcher does) |
 | A new entity type is not in the ontology diagram | The API loaded the ontology at start-up | Restart the API or the launcher |

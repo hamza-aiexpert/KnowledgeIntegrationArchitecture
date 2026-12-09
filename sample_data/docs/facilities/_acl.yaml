@@ -1,0 +1,7 @@
+# Facilities documents.
+# Default: every employee. Contractors only see the visitor and contractor
+# access rules. The relocation plan is for finance and executives only.
+default: [group:all-staff]
+files:
+  visitor_and_contractor_access.md: [group:all-staff, group:contractors]
+  office_relocation_plan_2027.md: [group:finance, group:executives]

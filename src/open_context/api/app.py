@@ -19,6 +19,10 @@ from pydantic import BaseModel, Field
 
 from open_context.core.config import Settings, load_settings
 from open_context.core.models import (
+    AccessOverview,
+    AclChange,
+    AclChangeResult,
+    AclPreview,
     Answer,
     AuditEntry,
     DemoUser,
@@ -29,10 +33,14 @@ from open_context.core.models import (
     GraphSchema,
     SearchResults,
     SourceStatus,
+    UploadRequest,
+    UploadResult,
 )
 from open_context.core.service import (
     AnswerUnavailableError,
+    ConflictError,
     ContextService,
+    ForbiddenError,
     InvalidRequestError,
     NotFoundError,
     UnknownUserError,
@@ -144,6 +152,14 @@ def create_app(
     async def _answer_unavailable(_: Request, exc: AnswerUnavailableError) -> JSONResponse:
         return JSONResponse(status_code=503, content={"detail": str(exc)})
 
+    @app.exception_handler(ForbiddenError)
+    async def _forbidden(_: Request, exc: ForbiddenError) -> JSONResponse:
+        return JSONResponse(status_code=403, content={"detail": str(exc)})
+
+    @app.exception_handler(ConflictError)
+    async def _conflict(_: Request, exc: ConflictError) -> JSONResponse:
+        return JSONResponse(status_code=409, content={"detail": str(exc)})
+
     @app.exception_handler(Exception)
     async def _unexpected(_: Request, exc: Exception) -> JSONResponse:
         log.exception("unhandled error", exc_info=exc)
@@ -214,5 +230,27 @@ def create_app(
     ) -> list[AuditEntry]:
         """The caller's own recent audit entries."""
         return svc.list_audit(who.user_id, limit, channel=who.channel)
+
+    # -- admin (members of admin.group only; file names and rules, never content) ----
+
+    @app.get("/v1/admin/access", response_model=AccessOverview)
+    def admin_access(svc: Svc, who: Who) -> AccessOverview:
+        """Folders, files and who may read them."""
+        return svc.access_overview(who.user_id, channel=who.channel)
+
+    @app.post("/v1/admin/access/preview", response_model=AclPreview)
+    def admin_preview(body: AclChange, svc: Svc, who: Who) -> AclPreview:
+        """Who would gain or lose access with this change. Saves nothing."""
+        return svc.preview_acl(who.user_id, body, channel=who.channel)
+
+    @app.put("/v1/admin/access", response_model=AclChangeResult)
+    def admin_set_access(body: AclChange, svc: Svc, who: Who) -> AclChangeResult:
+        """Save a folder's access rules (409 if they changed since ``version``)."""
+        return svc.set_acl(who.user_id, body, channel=who.channel)
+
+    @app.post("/v1/admin/upload", response_model=UploadResult, status_code=201)
+    def admin_upload(body: UploadRequest, svc: Svc, who: Who) -> UploadResult:
+        """Add one new file (never overwrites; 409 if the name exists)."""
+        return svc.upload(who.user_id, body, channel=who.channel)
 
     return app

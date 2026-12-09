@@ -214,7 +214,8 @@ def test_build_ui_smoke(ui: tuple[OpenContextClient, Recorder]) -> None:
     demo = build_ui(client)
     cfg = json.dumps(demo.config, default=str)
     assert "Demo identity, not real authentication" in cfg
-    assert views.identity_choices(client)[0][1] == "alice"
+    choices = views.identity_choices(client)
+    assert choices[0][1] == "alice" and choices[-1][1] == "admin"
 
 
 def test_ui_analytics_off_by_default(
@@ -510,3 +511,78 @@ def test_build_ui_propose_button_needs_a_runner(
     assert button_state(build_ui(client)) is False
     runner = lambda **_kw: _proposal(types=[], relations=[], chunks=0)  # noqa: E731
     assert button_state(build_ui(client, runner)) is True
+
+
+# -- admin tabs ---------------------------------------------------------------------
+
+
+def test_admin_tabs_show_nothing_to_non_admins(ui: tuple[OpenContextClient, Recorder]) -> None:
+    from open_context.ui import admin_views as av
+
+    client, rec = ui
+    for user in USERS:
+        rec.bodies.clear()
+        loaded = av.load(client, user)
+        assert not loaded.is_admin and loaded.overview is None
+        assert loaded.status == av.NOT_ADMIN
+        received = "".join(rec.bodies)
+        assert "_acl" not in received and "engineering/" not in received
+    assert av.load(client, None).status.startswith("Select")
+
+
+def test_admin_upload_and_access_views(
+    ui: tuple[OpenContextClient, Recorder], settings: Settings, tmp_path: Path
+) -> None:
+    from open_context.ui import admin_views as av
+
+    client, rec = ui
+    loaded = av.load(client, "admin")
+    assert loaded.is_admin and loaded.overview is not None
+    ov = loaded.overview
+    keys = dict((label, key) for label, key in av.folder_choices(ov))
+    hr_key = keys["company-docs / hr"]
+    assert "Bob" in av.folder_rule_html(ov, hr_key) or "hr" in av.folder_rule_html(ov, hr_key)
+    assert all("OC-CANARY" not in b for b in rec.bodies)
+
+    f = tmp_path / "rota.md"
+    f.write_text("# Rota\n", encoding="utf-8")
+    msg = av.upload_file(client, "admin", ov, hr_key, "", str(f), av.CHOOSE, [])
+    root = Path(settings.sources[0].path)  # type: ignore[union-attr]
+    assert "Tick at least one" in msg and not (root / "hr" / "rota.md").exists()
+    msg = av.upload_file(client, "admin", ov, hr_key, "", str(f), av.SAME_AS_FOLDER, None)
+    assert "✅ Added" in msg and "hr/rota.md" in msg
+    again = av.upload_file(client, "admin", ov, hr_key, "", str(f), av.SAME_AS_FOLDER, None)
+    assert "already exists" in again
+    # non-admin cannot upload even when calling the view directly
+    denied = av.upload_file(client, "alice", ov, hr_key, "", str(f), av.SAME_AS_FOLDER, None)
+    assert "⚠️" in denied
+
+    ov2 = av.load(client, "admin").overview
+    assert ov2 is not None
+    ov = ov2
+    form = av.folder_form(ov, hr_key)
+    assert any(r[0] == "rota.md" for r in form.rows)
+    change = av.make_change(ov, hr_key, False, [*form.default, "user:dave"], form.file_rules)
+    html, ok = av.run_preview(client, "admin", change, ov)
+    assert ok and "Dave" in html and "gains" in html
+    html, saved = av.run_save(client, "admin", change, ov)
+    assert saved and "Saved" in html
+    html, saved = av.run_save(client, "admin", change, ov)  # stale version
+    assert not saved and "changed since" in html
+
+
+def test_admin_renderers_escape_names() -> None:
+    from open_context.core.models import AclPreview, UserAccessChange
+    from open_context.ui import admin_views as av
+
+    evil = "<img src=x onerror=alert(1)>.md"
+    p = AclPreview(
+        source_id="s<b>",
+        folder="f<i>",
+        changes=[UserAccessChange(user_id="u", display_name="<script>", gains=[evil], loses=[])],
+        files_checked=1,
+        manifest="default: [<x>]",
+    )
+    html = av.render_preview(p, None)
+    assert "<img" not in html and "<script>" not in html and "<x>" not in html
+    assert "<img" not in av.file_rules_html(None, {evil: ["group:a"]})
