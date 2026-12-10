@@ -172,7 +172,15 @@ class IngestReport(BaseModel):
 
 
 IngestPhase = Literal[
-    "idle", "waiting", "ingesting", "graph", "proposal", "interrupted", "stopped", "unknown"
+    "idle",
+    "waiting",
+    "ingesting",
+    "extracting",
+    "graph",
+    "proposal",
+    "interrupted",
+    "stopped",
+    "unknown",
 ]
 
 
@@ -574,3 +582,33 @@ class UploadResult(BaseModel):
     readers: list[str]
     folder_created: bool
     acl_file_changed: bool
+
+
+# -- admin: LLM settings (Settings tab, D62) ----------------------------------------------
+
+LLMProviderName = Literal["none", "ollama", "openai"]
+
+
+class LLMSettingsUpdate(BaseModel):
+    """What an admin may change from the UI. The API key is never part of it."""
+
+    provider: LLMProviderName
+    model: str = Field(min_length=1, max_length=100)
+    allow_remote_documents: bool = False
+    """Also send document text (ontology proposals, entity extraction) to a
+    model that is not a local Ollama server."""
+
+
+class LLMSettings(LLMSettingsUpdate):
+    """The LLM settings in effect, as the Settings tab shows them."""
+
+    ollama_url: str
+    openai_base_url: str
+    openai_key_env: str
+    """Name of the environment variable with the OpenAI key (never the key)."""
+    openai_key_present: bool
+    """Whether that variable is set in the API's environment."""
+    documents_leave_machine: bool
+    """True if proposals and extraction would send document text off this machine."""
+    saved_in_ui: bool
+    """True if these come from the Settings tab rather than the config file."""

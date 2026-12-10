@@ -157,6 +157,8 @@ See [sample_data.md](sample_data.md) for the full list.
   it) and the passages that mention it.
 - There is no propose button: new types and relations found in new documents
   are added to the ontology automatically after each ingest (see section 7.3).
+- Entities normally come from database tables. To get them from documents too
+  (for example a designers folder), see section 7.4.
 
 Try it as different users: Carol sees contracts, Alice sees customers but no
 contracts, Dave sees only products.
@@ -178,7 +180,7 @@ selector says what ingestion is doing, refreshed every 5 seconds:
 |---|---|
 | ⏳ Change seen in *source* | The watcher noticed a change and ingests it on its next check (about 30 s) |
 | 🔄 Updating the knowledge base from *source* | Ingest is running; new or changed files become searchable one by one |
-| 🔄 Rebuilding the knowledge graph / Asking the local model | Search is already up to date |
+| 🔄 Rebuilding the knowledge graph / Finding entities / Asking the model | Search is already up to date |
 | ✅ Up to date | Nothing to do; shows when the watcher last checked |
 | ⚠️ The last update stopped before it finished | The watcher or launcher was closed mid-run; it is retried when it runs again |
 | ⚠️ The watcher has not checked for changes for … | The watcher is not running, so new files are not picked up |
@@ -223,6 +225,24 @@ opened it, the save is refused: pick the folder again and redo it. Search
 follows the new rule in about a minute.
 
 ---
+
+### Settings tab (admin only)
+
+Choose which language model Open Context uses: **Local Ollama** (nothing leaves
+this machine), **OpenAI** (much faster) or **Off** (search only). Pick the
+model, then **Save**. Answers use the new model at once; the watcher (ontology
+proposals and entities from documents) from its next check.
+
+- **Also send document text to this model …**: proposals and entity extraction
+  read every new document, including confidential ones. With OpenAI they only
+  run if this box is ticked; the tab warns when it is.
+- The OpenAI key is never typed here. Put `OPENAI_API_KEY=…` in `.env` or the
+  system environment and restart; the tab says whether it is found.
+- The choice is saved in `config/runtime_settings.yaml` and wins over
+  `open_context.yaml` and `.env`. Delete the file to go back to the config.
+- On this machine it is currently set to OpenAI `gpt-4.1-mini`, documents
+  allowed (for faster testing). To go back: Settings → Local Ollama →
+  `qwen2.5:7b` → untick the box → Save.
 
 ## 4. Add your own documents
 
@@ -426,7 +446,7 @@ Good to know:
 - `propose` sends document text to the model, so it only accepts a **local**
   Ollama server.
 - A proposed type has no table behind it yet, so it creates no entities until
-  you add a mapping (7.2).
+  you add a mapping (7.2), or turn on entities from documents (7.4).
 - In this setup `graph.proposal.enabled: true` and `auto_apply: true` are on, so
   after each re-ingest the watcher runs `propose` and **adds the new types and
   relations to `ontology.yaml` itself** (D60). It only adds: existing entries,
@@ -441,6 +461,53 @@ Good to know:
 - `oc ontology import` needs an extra package once: `uv sync --extra ml --extra trustgraph`.
 - The full test and walkthrough for the OWL exchange is in
   [ontology-exchange.md](ontology-exchange.md).
+
+### 7.4 Entities from documents (prototype)
+
+Normally only table rows become graph entities. With this switch the local
+model also reads documents and finds entities in them, for example the
+designers described in a `designers/` folder you added through **Add data**.
+
+1. Make sure the ontology has the types, for example:
+
+   ```yaml
+   types:
+     Designer:
+       description: A person on the design team.
+       properties:
+         specialty: {datatype: string}
+         level: {datatype: string, enum: [junior, senior, lead]}
+     Project:
+       description: A design project.
+   relations:
+     works_on: {domain: Designer, range: Project}
+   ```
+
+   The watcher's proposal may already have added similar types (it may also
+   file designers under the existing `Person`). For types that a table builds
+   (Product, Customer, Contract) documents never create entities; a name such
+   as `Northwind Logistics` links to the existing one instead.
+2. In `config/open_context.yaml` set `graph.extraction.enabled: true`. To read
+   only some types, add `types: [Designer, Project]`.
+3. Restart `oc watch` (or the launcher). Each check reads up to 3 documents
+   (about a minute each with local `qwen2.5:7b`, a few seconds with OpenAI) and
+   rebuilds the graph. `logs\watch.log` says
+   `entities from documents: …`, and the debug banner shows *Finding entities in
+   documents*. To run it at once: `uv run --env-file .env oc graph extract --limit 10`.
+4. In the **Knowledge graph** tab, find `Ayesha` (or another name). The entity
+   shows the document it came from.
+
+Good to know:
+
+- Access follows the document: a designer named only in an HR-only file is
+  seen only by HR. A project named in two files needs both.
+- The model's answer is checked: only declared types, properties and
+  relations; the name and each value must appear in the document. It can still
+  get a type wrong, and the same person spelled two ways becomes two entities.
+- Changing a document makes its entities disappear until it is read again;
+  deleting it removes them. Changing the extractable types re-reads everything.
+- Document text goes only to the local Ollama server, unless an admin chose
+  OpenAI and allowed documents in the **Settings** tab.
 
 ---
 
@@ -605,6 +672,7 @@ All commands: `uv run --env-file .env oc <command>`. Add `-v` for more output.
 | `oc ingest [--source ID]` | Ingest all sources (or one), then rebuild the graph |
 | `oc watch [--interval S] [--once]` | Re-ingest sources when they change (default every 30 s) |
 | `oc graph build` | Rebuild the knowledge graph only |
+| `oc graph extract [--limit N]` | Find entities in documents with the local model, then rebuild (needs `graph.extraction.enabled`) |
 | `oc ontology draft [--llm] [--force] [--stdout]` | Suggest an ontology from the database schema |
 | `oc ontology propose [--all] [--force]` | Suggest new types and relations from new documents |
 | `oc ontology export [--from FILE] [--out FILE]` | Write the ontology as OWL/Turtle |

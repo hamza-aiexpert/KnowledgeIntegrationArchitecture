@@ -25,6 +25,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 
 from open_context.core.config import Settings
+from open_context.core.graph.extract import ExtractionReport
 from open_context.core.ingest.activity import record_activity
 from open_context.core.ingest.fingerprint import ontology_fingerprint, source_fingerprint
 from open_context.core.ingest.runner import (
@@ -58,6 +59,9 @@ class PollResult:
     """Sources with a change that is waiting one more poll to settle."""
     proposal: ProposalResult | None = None
     proposal_error: str | None = None
+    extraction: ExtractionReport | None = None
+    """Entities found in documents this poll (``graph.extraction``, D61)."""
+    extraction_error: str | None = None
     applied: AppliedProposal | None = None
     """Additions written to the ontology (``graph.proposal.auto_apply``, D60)."""
     apply_error: str | None = None
@@ -146,8 +150,15 @@ class SourceWatcher:
                         self._failed.pop(key, None)
                     else:
                         self._failed[key] = fingerprints[key]
+            if settings.graph.extraction.enabled and onto is not None:
+                # A few documents per poll; the rest follow on later polls.
+                try:
+                    result.extraction = runner.extract()
+                except Exception as e:
+                    result.extraction_error = f"{type(e).__name__}: {e}"
             graph_due = onto is not None and (
                 any(r.report is not None for r in result.ingested)
+                or (result.extraction is not None and result.extraction.documents > 0)
                 or (
                     onto_fp is not None
                     and onto_fp != stored.get(GRAPH_KEY)
@@ -251,6 +262,18 @@ def log_poll(result: PollResult) -> None:
             log.info("ontology proposal: no additions from %d chunk(s)", p.chunks_sent)
     if result.proposal_error:
         log.error("ontology proposal failed: %s", result.proposal_error)
+    if result.extraction is not None and (result.extraction.documents or result.extraction.errors):
+        x = result.extraction
+        log.info(
+            "entities from documents: %d document(s) read, %d entities, %d still due",
+            x.documents,
+            x.entities,
+            x.pending,
+        )
+        for err in x.errors:
+            log.warning("entity extraction: %s", err)
+    if result.extraction_error:
+        log.error("entity extraction failed: %s", result.extraction_error)
     if result.applied is not None:
         a = result.applied
         log.info(

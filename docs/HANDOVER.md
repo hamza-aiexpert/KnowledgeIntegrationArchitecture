@@ -39,7 +39,7 @@ button was removed in D60; the watcher now proposes and applies.)
 | Area | Status |
 |---|---|
 | Phase 1 slices 1–9 | Built and committed locally (9 slice commits, then the graph, watch, drafting and docs changes) |
-| Tests | 564 collected: 561 pass, 3 skipped (Docling tests, opt-in with `OC_RUN_ML=1`); run on 2026-12-09 with the test database, after the re-ingest skip (D58) and the ingest debug banner (D59) |
+| Tests | 583 collected: 580 pass, 3 skipped (Docling tests, opt-in with `OC_RUN_ML=1`); run on 2026-12-10 with the test database on a clean checkout plus the D61 and D62 changes (the sample data must match git: a deleted sample file or an auto-extended `config/ontology.yaml` fails the fixture checks) |
 | Lint / format / types | `ruff check`, `ruff format --check`, `mypy --strict`: clean |
 | Eval (real model) | 37/37 cases, hit@5 27/27, MRR 0.948, **0 permission violations** |
 | uv (non-Docker) path | Run live: API, MCP over streamable HTTP, UI, ingest, eval |
@@ -52,9 +52,11 @@ button was removed in D60; the watcher now proposes and applies.)
 | Ontology proposals from new documents (added after Phase 1) | Built (D54): `oc ontology propose` sends only chunks not proposed before (content hashes in `ontology_proposal_state`) to local Ollama and writes a validated candidate (`ontology.proposed.yaml`). `graph.proposal.enabled` makes `oc watch` run it after a re-ingest. Never applied; proposed types have no mapping, so they build no entities until a source table maps to them |
 | UI ontology diagram (added after Phase 1) | Built (D55): the **Knowledge graph** tab draws the caller's visible ontology as SVG from `GET /v1/graph/schema`. Its propose button was removed in D60 |
 | Automatic ontology updates | Built (D60): with `graph.proposal.auto_apply` (on in the sample config) the watcher adds proposed types and relations to `ontology.yaml` (add-only, validated, backup in `config/ontology_backups/`); the API reloads the changed file |
+| Entities from documents (prototype) | Built (D61), off by default: with `graph.extraction.enabled` the watcher (or `oc graph extract`) asks local Ollama for entities of the types no table builds (e.g. `Designer`, `Project`), checks them against the ontology and the text, stores them per document (`graph_extractions`, migration 007) and adds them to the graph with that document as the only source, so they follow its ACL. Run live with `qwen2.5:7b` on a designers file: 3 designers, 3 projects, 4 relations, about a minute per document |
 | Spreadsheet ingestion (added after Phase 1) | Built (D56): `.xlsx` files in a folder source are parsed by Docling into Markdown tables and become searchable/answerable documents with normal ACLs and freshness (e.g. the party budget answers "photography $2,950"). They add no graph entities; the graph still needs Postgres mappings (D54) |
 | Admin data and access tabs (added after Phase 1) | Built (D57), then simplified: **Add data** uploads a file into a folder source (readers pre-ticked from the folder) and **Access** changes who can read the whole folder or one file, one change at a time: **Check the change** lists who will gain or lose which files, then **Yes, save** (version check and backup). Only the `admins` group (demo user `admin`, who reads no documents) may use them; everyone else gets 403/view-only. Changes are ingested by `oc watch` |
-| LLM answers (added after Phase 1) | Built (D44, D46): local Ollama for answers and the optional ontology review; OpenAI is not configured. Run live against Ollama `qwen2.5:7b` |
+| LLM answers (added after Phase 1) | Built (D44, D46): local Ollama or OpenAI. Run live against Ollama `qwen2.5:7b` and OpenAI `gpt-4.1-mini` |
+| Settings tab | Built (D62): admins switch Ollama / OpenAI / off and allow document text to go to the model; saved in `config/runtime_settings.yaml` (gitignored), picked up without restarts. **This machine is set to OpenAI `gpt-4.1-mini` with documents allowed** (user's choice, for speed) and `graph.extraction.enabled: true` |
 
 ### 2.1 Work completed, in order
 

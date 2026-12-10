@@ -1,0 +1,6 @@
+# Demo folder for the "new data" video (not ingested until copied into
+# sample_data/docs/). Everyone on staff may read the team and project files;
+# the budget is for finance and executives only.
+default: [group:all-staff]
+files:
+  design_budget_2027.md: [group:finance, group:executives]

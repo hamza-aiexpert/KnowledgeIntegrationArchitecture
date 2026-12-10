@@ -48,6 +48,16 @@ graph:
     # validated; the previous file is copied to backup_dir first). D60.
     auto_apply: true
     backup_dir: ontology_backups
+  # Prototype (D61): `oc watch` asks the local Ollama model for entities in
+  # documents (a few per poll, newest first), for the ontology's types (or only
+  # `types`). They join the graph with that document as their only source, so
+  # they follow its ACL; names of entities built from tables link to those.
+  # About half a minute to a minute per document with qwen2.5:7b.
+  # `oc graph extract` runs it by hand.
+  extraction:
+    enabled: true
+    # types: [Designer, Project]
+    max_documents_per_run: 3
 
 # Developer aid (D59): a banner in the UI saying what ingestion is doing now
 # (phase, source, time; never file names or counts). Set false in production.

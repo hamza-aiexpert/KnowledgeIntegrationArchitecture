@@ -23,7 +23,7 @@ log = logging.getLogger(__name__)
 INGEST_LOCK_ID = 0x0C0_1A6E57
 """Advisory lock held for a whole ingest run (see ``runner.py``)."""
 
-WORKING: frozenset[str] = frozenset({"ingesting", "graph", "proposal"})
+WORKING: frozenset[str] = frozenset({"ingesting", "extracting", "graph", "proposal"})
 """Phases during which the worker holds the ingest lock."""
 
 

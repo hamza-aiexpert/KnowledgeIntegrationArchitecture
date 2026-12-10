@@ -31,3 +31,6 @@ config/ontology.owl
 # Backups of _acl.yaml files replaced from the Access tab
 config/acl_backups/
 config/ontology_backups/
+
+# LLM choice saved from the UI Settings tab (D62)
+config/runtime_settings.yaml

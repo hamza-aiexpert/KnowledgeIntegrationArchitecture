@@ -14,6 +14,7 @@ import logging
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
 import psycopg
 
@@ -26,6 +27,9 @@ from open_context.core.ingest.activity import INGEST_LOCK_ID, record_activity
 from open_context.core.ingest.fingerprint import ontology_fingerprint, source_fingerprint
 from open_context.core.ingest.pipeline import IngestPipeline
 from open_context.core.models import GraphBuildReport, IngestReport
+
+if TYPE_CHECKING:
+    from open_context.core.graph.extract import ExtractionReport
 from open_context.core.parsers import ParserRegistry
 from open_context.core.store.pg_store import PgStore
 
@@ -146,6 +150,37 @@ class IngestRunner:
         """Record that no run is in progress (for the debug banner, D59)."""
         record_activity(self.url, "idle", heartbeat_s=heartbeat_s)
 
+    def extract(self, limit: int | None = None) -> ExtractionReport:
+        """Find entities in a few due documents with the local LLM (D61).
+
+        Raises ``OntologyError`` if the ontology cannot be loaded and
+        ``OntologyProposalError`` if no local LLM is configured. Call inside ``lock()``.
+        """
+        from open_context.core.graph.extract import run_extraction
+        from open_context.core.ontology import load_ontology
+        from open_context.core.ontology_propose import (
+            OntologyProposalError,
+            build_proposal_llm,
+        )
+
+        path = self._settings.graph.ontology
+        if path is None:
+            raise ValueError("no ontology configured (graph.ontology)")
+        self._ready()  # the store schema (graph_extractions) must exist
+        ontology = load_ontology(path, self._settings)
+        llm = build_proposal_llm(self._settings)
+        if llm is None:
+            raise OntologyProposalError("llm.provider is off")
+        record_activity(self.url, "extracting")
+        try:
+            return run_extraction(
+                self.url, ontology, self._settings.graph.extraction, llm, limit=limit
+            )
+        finally:
+            close = getattr(llm, "close", None)
+            if close is not None:
+                close()
+
     def build_graph(self) -> GraphBuildReport:
         """Rebuild the graph and record the ontology's fingerprint.
 
@@ -160,6 +195,11 @@ class IngestRunner:
         record_activity(self.url, "graph")
         fingerprint = ontology_fingerprint(path)
         ontology = load_ontology(path, self._settings)
-        report = GraphBuilder(self.url, ontology).build()
+        extract_types: frozenset[str] | None = None
+        if self._settings.graph.extraction.enabled:
+            from open_context.core.graph.extract import extractable_types
+
+            extract_types = frozenset(extractable_types(ontology, self._settings.graph.extraction))
+        report = GraphBuilder(self.url, ontology, extract_types=extract_types).build()
         write_state(self.url, GRAPH_KEY, fingerprint)
         return report

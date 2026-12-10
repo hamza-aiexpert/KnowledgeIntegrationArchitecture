@@ -32,6 +32,8 @@ from open_context.core.models import (
     FeedbackReceipt,
     GraphSchema,
     IngestActivity,
+    LLMSettings,
+    LLMSettingsUpdate,
     SearchResults,
     SourceStatus,
     UploadRequest,
@@ -259,5 +261,15 @@ def create_app(
     def admin_upload(body: UploadRequest, svc: Svc, who: Who) -> UploadResult:
         """Add one new file (never overwrites; 409 if the name exists)."""
         return svc.upload(who.user_id, body, channel=who.channel)
+
+    @app.get("/v1/admin/settings/llm", response_model=LLMSettings)
+    def admin_llm_settings(svc: Svc, who: Who) -> LLMSettings:
+        """The LLM in use for answers, proposals and extraction (never the API key)."""
+        return svc.llm_settings(who.user_id, channel=who.channel)
+
+    @app.put("/v1/admin/settings/llm", response_model=LLMSettings)
+    def admin_set_llm_settings(body: LLMSettingsUpdate, svc: Svc, who: Who) -> LLMSettings:
+        """Switch the LLM (Ollama, OpenAI or off); the watcher follows on its next check."""
+        return svc.set_llm_settings(who.user_id, body, channel=who.channel)
 
     return app

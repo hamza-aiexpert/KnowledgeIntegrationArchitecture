@@ -11,15 +11,18 @@ committed to the repo. ``Settings.redacted()`` is safe to log.
 
 from __future__ import annotations
 
+import logging
 import os
 import re
 from pathlib import Path
 from typing import Annotated, Any, Literal
 
 import yaml
-from pydantic import BaseModel, Discriminator, Field, Tag, model_validator
+from pydantic import BaseModel, Discriminator, Field, PrivateAttr, Tag, model_validator
 
 from open_context.core.models import Principal
+
+log = logging.getLogger(__name__)
 
 DEFAULT_CONFIG_PATH = Path("config/open_context.yaml")
 
@@ -103,6 +106,11 @@ class LLMConfig(BaseModel):
     """Top-k permitted passages given to the model (default ``k`` for answers)."""
     max_context_chars: Annotated[int, Field(ge=1000)] = 12000
     """Passages are added in rank order until this many characters."""
+    allow_remote_documents: bool = False
+    """Let ontology proposals (D54) and entity extraction (D61) send document text
+    to a model that is not a local Ollama server (OpenAI, a remote Ollama). Those
+    read every new document whatever its ACL, so this sends confidential text
+    off the machine. Off by default; set from the UI's Settings tab (D62)."""
 
     @model_validator(mode="after")
     def _check(self) -> LLMConfig:
@@ -161,12 +169,31 @@ class DebugConfig(BaseModel):
     It never includes file names or document counts."""
 
 
+class ExtractionConfig(BaseModel):
+    """Entities found in documents by the local LLM (D61, a prototype).
+
+    ``enabled`` makes ``oc watch`` read a few documents per poll and ask the
+    local Ollama model for entities of the ``types`` listed (None: every
+    ontology type that no table mapping produces). Results are stored per
+    document and merged into the graph with that document as their source.
+    """
+
+    enabled: bool = False
+    types: list[str] | None = None
+    max_documents_per_run: Annotated[int, Field(ge=1, le=100)] = 3
+    max_chars: Annotated[int, Field(ge=1000, le=50_000)] = 6000
+    """Text of one document sent to the model (its first chunks, in order)."""
+    max_entities: Annotated[int, Field(ge=1, le=200)] = 30
+    """Per document; extra entities in a reply are dropped."""
+
+
 class GraphConfig(BaseModel):
     """Knowledge graph built from ingested rows (see ``core/ontology.py``)."""
 
     ontology: Path | None = None
     """Ontology file. None: no graph (the graph tools return nothing)."""
     proposal: ProposalConfig = Field(default_factory=ProposalConfig)
+    extraction: ExtractionConfig = Field(default_factory=ExtractionConfig)
 
 
 class FolderSourceConfig(BaseModel):
@@ -293,7 +320,17 @@ class Settings(BaseModel):
     graph: GraphConfig = Field(default_factory=GraphConfig)
     admin: AdminConfig = Field(default_factory=AdminConfig)
     debug: DebugConfig = Field(default_factory=DebugConfig)
+    runtime_file: Path = Path("runtime_settings.yaml")
+    """LLM choices saved from the UI's Settings tab (D62). They override this file
+    and the ``OC_LLM_*`` environment; the API and the watcher re-read it."""
     sources: list[SourceConfig] = Field(default_factory=list)
+    _configured_llm: LLMConfig | None = PrivateAttr(default=None)
+    """``llm`` from the config file and environment, before ``runtime_file``."""
+
+    @property
+    def configured_llm(self) -> LLMConfig:
+        """The LLM settings without the Settings tab's changes."""
+        return self._configured_llm or self.llm
 
     def source(self, source_id: str) -> SourceConfig:
         """Return the configured source with ``source_id``."""
@@ -369,7 +406,58 @@ def load_settings(path: Path | None = None) -> Settings:
     if overrides := {k: v for k, v in llm_env.items() if v}:
         settings.llm = LLMConfig.model_validate({**settings.llm.model_dump(), **overrides})
 
+    settings.runtime_file = _resolve(base, settings.runtime_file)
+    settings._configured_llm = settings.llm
+    settings.llm = with_runtime_llm(settings.llm, settings.runtime_file)
+
     ids = [s.id for s in settings.sources]
     if len(ids) != len(set(ids)):
         raise ValueError(f"duplicate source ids in config: {ids}")
     return settings
+
+
+# -- LLM choices saved from the UI (D62) -------------------------------------------------
+
+RUNTIME_LLM_KEYS = ("provider", "model", "allow_remote_documents")
+
+
+def read_runtime_llm(path: Path) -> dict[str, Any]:
+    """The LLM choices in ``path`` (only the keys the Settings tab writes); {} if none."""
+    try:
+        raw = yaml.safe_load(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {}
+    except (OSError, yaml.YAMLError) as e:
+        log.warning("ignoring %s: %s", path.name, type(e).__name__)
+        return {}
+    llm = raw.get("llm") if isinstance(raw, dict) else None
+    if not isinstance(llm, dict):
+        return {}
+    return {k: llm[k] for k in RUNTIME_LLM_KEYS if k in llm}
+
+
+def with_runtime_llm(base: LLMConfig, path: Path) -> LLMConfig:
+    """``base`` with the choices saved in ``path`` (``base`` if none or invalid)."""
+    over = read_runtime_llm(path)
+    if not over:
+        return base
+    try:
+        return LLMConfig.model_validate({**base.model_dump(), **over})
+    except ValueError:
+        log.warning("ignoring invalid LLM settings in %s", path.name)
+        return base
+
+
+def write_runtime_llm(path: Path, choices: dict[str, Any]) -> None:
+    """Save the Settings tab's LLM choices (validated by the caller), atomically."""
+    data = {"llm": {k: choices[k] for k in RUNTIME_LLM_KEYS}}
+    text = (
+        "# Written by the Settings tab of the Open Context UI (D62). It overrides\n"
+        "# llm.provider, llm.model and llm.allow_remote_documents from\n"
+        "# open_context.yaml and the OC_LLM_* environment. Delete it to go back.\n"
+        + yaml.safe_dump(data, sort_keys=False)
+    )
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(text, encoding="utf-8")
+    os.replace(tmp, path)

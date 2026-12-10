@@ -130,6 +130,14 @@ def test_require_local_llm() -> None:
         require_local_llm(_settings(provider="none"))
     with pytest.raises(OntologyProposalError):
         require_local_llm(_settings(url="http://10.0.0.5:11434"))
+    # An admin may allow document text to go to a remote model (D62), never to "none".
+    allowed = _settings(provider="openai")
+    allowed.llm.allow_remote_documents = True
+    require_local_llm(allowed)
+    off = _settings(provider="none")
+    off.llm.allow_remote_documents = True
+    with pytest.raises(OntologyProposalError):
+        require_local_llm(off)
 
 
 def test_build_proposal_llm_extends_the_timeout(monkeypatch: pytest.MonkeyPatch) -> None:

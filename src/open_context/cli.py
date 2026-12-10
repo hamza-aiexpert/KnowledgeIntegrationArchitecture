@@ -118,6 +118,34 @@ def cmd_graph_build(settings: Settings) -> int:
         return _graph(runner)
 
 
+def cmd_graph_extract(settings: Settings, limit: int | None) -> int:
+    """Find entities in due documents with the local LLM, then rebuild the graph."""
+    from open_context.core.ontology import OntologyError
+    from open_context.core.ontology_propose import OntologyProposalError
+
+    if not settings.graph.extraction.enabled:
+        print("graph extract: set graph.extraction.enabled: true first", file=sys.stderr)
+        return 1
+    runner = IngestRunner(settings)
+    with runner.lock():
+        try:
+            rep = runner.extract(limit)
+        except (OntologyError, OntologyProposalError, ValueError) as e:
+            runner.finished()
+            print(f"graph extract: {e}", file=sys.stderr)
+            return 1
+        types = ", ".join(rep.types) or "none (every ontology type has a table)"
+        print(
+            f"extract: types {types}; {rep.documents} document(s) read, "
+            f"{rep.entities} entities, {rep.pending} still due"
+        )
+        for err in rep.errors:
+            print(f"  ERROR {err}", file=sys.stderr)
+        rc = _graph(runner)
+        runner.finished()
+    return rc or (1 if rep.errors else 0)
+
+
 def cmd_ontology_draft(
     settings: Settings,
     out: Path | None,
@@ -518,7 +546,15 @@ def main(argv: list[str] | None = None) -> int:
     p_ing = sub.add_parser("ingest", help="ingest configured sources")
     p_ing.add_argument("--source", default=None, help="only this source id")
     p_g = sub.add_parser("graph", help="knowledge graph commands")
-    p_g.add_argument("graph_cmd", choices=["build"], help="build: rebuild from the index")
+    p_g.add_argument(
+        "graph_cmd",
+        choices=["build", "extract"],
+        help="build: rebuild from the index; extract: find entities in documents "
+        "with the local LLM, then rebuild",
+    )
+    p_g.add_argument(
+        "--limit", type=int, default=None, help="extract: documents to read (default: config)"
+    )
     p_o = sub.add_parser("ontology", help="ontology commands")
     p_o.add_argument(
         "ontology_cmd",
@@ -640,6 +676,8 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "api":
         return cmd_api(args.host, args.port)
     if args.cmd == "graph":
+        if args.graph_cmd == "extract":
+            return cmd_graph_extract(settings, args.limit)
         return cmd_graph_build(settings)
     if args.cmd == "ontology":
         if args.ontology_cmd == "export":

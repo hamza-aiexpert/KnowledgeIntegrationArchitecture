@@ -585,8 +585,10 @@ def render_ingest_activity(a: IngestActivity | None) -> str:
     text = {
         "ingesting": f"🔄 Updating the knowledge base from {src} (for {since}). "
         "New or changed files become searchable one by one as they are processed.",
+        "extracting": f"🔄 Finding entities in documents with the model (for {since}). "
+        "Search is already up to date.",
         "graph": f"🔄 Rebuilding the knowledge graph (for {since}). Search is already up to date.",
-        "proposal": f"🔄 Asking the local model for ontology additions (for {since}). "
+        "proposal": f"🔄 Asking the model for ontology additions (for {since}). "
         "Search is already up to date.",
         "waiting": f"⏳ Change seen in {src}; it is ingested on the next check, once the "
         "files have stopped changing.",

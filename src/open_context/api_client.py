@@ -26,6 +26,8 @@ from open_context.core.models import (
     FeedbackReceipt,
     GraphSchema,
     IngestActivity,
+    LLMSettings,
+    LLMSettingsUpdate,
     SearchResults,
     SourceStatus,
     UploadRequest,
@@ -112,6 +114,7 @@ _OVERVIEW = TypeAdapter(AccessOverview)
 _PREVIEW = TypeAdapter(AclPreview)
 _ACL_RESULT = TypeAdapter(AclChangeResult)
 _UPLOAD = TypeAdapter(UploadResult)
+_LLM_SETTINGS = TypeAdapter(LLMSettings)
 UPLOAD_TIMEOUT_S = 120.0
 
 
@@ -331,6 +334,20 @@ class OpenContextClient:
             timeout=UPLOAD_TIMEOUT_S,
         )
         return _parse(_UPLOAD, r)
+
+    def llm_settings(self, caller: str) -> LLMSettings:
+        """GET /v1/admin/settings/llm."""
+        r = self._http.get("/v1/admin/settings/llm", headers=_headers(caller, self._name))
+        return _parse(_LLM_SETTINGS, r)
+
+    def set_llm_settings(self, caller: str, update: LLMSettingsUpdate) -> LLMSettings:
+        """PUT /v1/admin/settings/llm."""
+        r = self._http.put(
+            "/v1/admin/settings/llm",
+            json=update.model_dump(mode="json"),
+            headers=_headers(caller, self._name),
+        )
+        return _parse(_LLM_SETTINGS, r)
 
 
 __all__ = [

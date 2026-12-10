@@ -580,3 +580,35 @@ def test_ingest_debug_banner() -> None:
         IngestActivity(enabled=True, phase="ingesting", source_id="docs", started_at=start, now=now)
     )
     assert "<b>docs</b>" in ingesting and "1 min 30 s" in ingesting
+
+
+# -- settings tab (D62) -------------------------------------------------------------
+
+
+def test_settings_tab_is_admin_only_and_never_shows_the_key(
+    ui: tuple[OpenContextClient, Recorder],
+    settings: Settings,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from open_context.ui import settings_tab as st
+
+    client, rec = ui
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-test-HIDDEN-999")
+    settings.runtime_file = tmp_path / "runtime_settings.yaml"
+    labels = [c.get("props", {}).get("label") for c in build_ui(client).config["components"]]
+    assert "Settings" in labels
+
+    for user in ("alice", "carol", "dave"):
+        status, col, *_ = st.load(client, user)
+        assert status == st.NOT_ADMIN and col["visible"] is False
+    status, col, provider, *_ = st.load(client, "admin")
+    assert status == "" and col["visible"] is True and provider in ("none", "ollama", "openai")
+
+    html = st.save(client, "admin", "openai", "gpt-4.1-mini", True)
+    assert "Saved" in html and "confidential" in html
+    html = st.save(client, "admin", "openai", "gpt-4.1-mini", False)
+    assert "paused" in html
+    html = st.save(client, "admin", "ollama", "qwen2.5:7b", False)
+    assert "paused" not in html and "confidential" not in html
+    assert not any("sk-test-HIDDEN-999" in b for b in rec.bodies)

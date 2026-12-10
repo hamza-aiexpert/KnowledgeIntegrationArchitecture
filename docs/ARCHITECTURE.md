@@ -280,6 +280,18 @@ A relation also needs both of its ends to be visible; a mention also needs the
 caller to read the passage. Combining sources therefore makes an item harder
 to see, never easier. A deleted source document hides what it produced.
 
+**Entities from documents (prototype, D61).** With `graph.extraction.enabled`,
+the watcher (or `oc graph extract`) sends a few documents per poll to the local
+Ollama model with the ontology's types, newest documents first. The reply is checked (declared
+types, properties and relations only; the name and property values must occur
+in the text) and stored per document in `graph_extractions` with the document's
+content hash. A name that matches an entity built from rows refers to it and
+leaves it unchanged; types that a table builds are never created from
+documents. Other entities get ids like `Person:doc-Ayesha-Khan` and the
+document as their only source, so the same rule applies: a designer listed in
+an HR-only file is visible to HR only. A
+changed document's entities disappear until it is read again.
+
 ### 4.5 Keeping the index current: `oc watch`
 
 ```
@@ -355,6 +367,22 @@ the watcher's add-only step (when `auto_apply` is on) changes `ontology.yaml`
 without a person.
 
 ---
+
+### 4.6b Choosing the model: the Settings tab (D62)
+
+```
+ UI "Settings" tab ──► PUT /v1/admin/settings/llm (admins, audited)
+                         └─► config/runtime_settings.yaml  (provider, model,
+                             allow_remote_documents; never the key)
+ API: ContextService rebuilds its LLM when the file's mtime changes
+ Watcher: load_settings() on every check → proposals and extraction follow
+ precedence: open_context.yaml < OC_LLM_* env < runtime_settings.yaml
+```
+
+Proposals and extraction send document text regardless of ACLs, so they run
+on OpenAI or a remote Ollama only with `allow_remote_documents` (otherwise
+`require_local_llm` refuses). Answers only ever send the caller's permitted
+passages, whichever provider is chosen.
 
 ### 4.7 Admin: adding files and changing access from the UI
 

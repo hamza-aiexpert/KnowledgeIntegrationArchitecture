@@ -9,6 +9,14 @@ Provenance doubles as access control: every entity and relation records the
 documents it came from, and the reader shows it only to callers who may read all
 of them. Merging an entity from several rows therefore makes it *harder* to see,
 never easier.
+
+With ``extract_types`` the build also adds entities that the local LLM found in
+documents (``extract.py``, D61). A name that matches an entity already built
+from rows (same type, label or alias) refers to that entity, which is left
+unchanged: no source, property or alias is added to it, so it stays exactly as
+visible as before. Other names become entities with a ``doc-`` id prefix whose
+only sources are the documents they were found in, except for types that a table
+builds, which documents never create.
 """
 
 from __future__ import annotations
@@ -25,9 +33,11 @@ import psycopg
 from psycopg.rows import dict_row
 
 from open_context.core.connectors.postgres import ROW_MEDIA_TYPE, SCHEMA_MEDIA_TYPE
+from open_context.core.graph.extract import load_extractions
 from open_context.core.models import GraphBuildReport, PropertyValue
 from open_context.core.ontology import (
     Ontology,
+    PropertyDef,
     TableMapping,
     TargetMapping,
     convert_value,
@@ -79,12 +89,14 @@ class GraphBuilder:
         url: str,
         ontology: Ontology,
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+        extract_types: frozenset[str] | None = None,
     ) -> None:
         if not url:
             raise ValueError("database url is empty (set OC_DATABASE_URL)")
         self._url = url
         self._onto = ontology
         self._clock = clock
+        self._extract_types = extract_types or frozenset()
 
     def build(self) -> GraphBuildReport:
         """Rebuild the whole graph; returns counts and the rows/links that were skipped."""
@@ -97,7 +109,10 @@ class GraphBuilder:
                     _ROWS_SQL, (mapping.source, ROW_MEDIA_TYPE, mapping.table)
                 ).fetchall()
                 self._entities_from_rows(mapping, rows, entities, pending, report)
-            relations = self._relations(pending, entities, report)
+            extracted: dict[tuple[str, str, str], set[str]] = {}
+            if self._extract_types:
+                extracted = self._entities_from_documents(load_extractions(conn), entities, report)
+            relations = self._relations(pending, entities, report, extracted)
             chunks = conn.execute(_CHUNKS_SQL, (SCHEMA_MEDIA_TYPE,)).fetchall()
             mentions = self._mentions(entities, chunks)
             self._write(conn, entities, relations, mentions)
@@ -167,6 +182,93 @@ class GraphBuilder:
                     _PendingRelation(eid, rm.predicate, rm.target, values, row["id"], where)
                 )
 
+    def _entities_from_documents(
+        self,
+        rows: list[tuple[str, list[dict[str, Any]]]],
+        entities: dict[str, _Entity],
+        report: GraphBuildReport,
+    ) -> dict[tuple[str, str, str], set[str]]:
+        """Entities and relations found in documents, re-checked against the ontology."""
+        authoritative = frozenset(m.entity.type for m in self._onto.mappings)
+        known: dict[tuple[str, str], set[str]] = {}
+        for e in entities.values():  # built from rows only, at this point
+            for term in (e.label, *e.aliases):
+                known.setdefault((e.type, term.casefold()), set()).add(e.id)
+
+        def resolve(etype: str, name: str) -> tuple[str | None, bool]:
+            """(id, refers to a row-built entity); id None if not allowed."""
+            ids = known.get((etype, name.strip().casefold()), set())
+            if len(ids) == 1:
+                return next(iter(ids)), True
+            if ids or etype in authoritative:
+                return None, False
+            try:
+                return entity_id(etype, f"doc-{name}"), False
+            except ValueError:
+                return None, False
+
+        links: list[tuple[str, str, str, str, str]] = []
+        for doc_id, found in rows:
+            for item in found:
+                etype, name = item.get("type"), item.get("name")
+                if etype not in self._extract_types or etype not in self._onto.types:
+                    continue
+                if not isinstance(name, str) or not name.strip():
+                    continue
+                eid, existing = resolve(etype, name)
+                if eid is None:
+                    continue
+                if existing:
+                    for rel in item.get("relations") or []:
+                        if isinstance(rel, dict):
+                            links.append(
+                                (
+                                    eid,
+                                    str(rel.get("predicate")),
+                                    str(rel.get("object_type")),
+                                    str(rel.get("object")),
+                                    doc_id,
+                                )
+                            )
+                    continue
+                ent = entities.get(eid)
+                if ent is not None and ent.type != etype:
+                    report.issues.append(f"document {doc_id}: {eid} already exists as {ent.type}")
+                    continue
+                ent = ent or _Entity(id=eid, type=etype, label=name)
+                tdef = self._onto.types[etype]
+                raw_props = item.get("properties")
+                for prop, value in raw_props.items() if isinstance(raw_props, dict) else []:
+                    pdef = tdef.properties.get(prop)
+                    if pdef is not None and prop not in ent.properties:
+                        checked = _checked_value(value, pdef)
+                        if checked is not None:
+                            ent.properties[prop] = checked
+                ent.sources.add(doc_id)
+                entities[eid] = ent
+                for rel in item.get("relations") or []:
+                    if isinstance(rel, dict):
+                        links.append(
+                            (
+                                eid,
+                                str(rel.get("predicate")),
+                                str(rel.get("object_type")),
+                                str(rel.get("object")),
+                                doc_id,
+                            )
+                        )
+        out: dict[tuple[str, str, str], set[str]] = {}
+        for subject, predicate, otype, oname, doc_id in links:
+            rdef = self._onto.relations.get(predicate)
+            if rdef is None or rdef.range != otype or otype not in self._extract_types:
+                continue
+            if rdef.domain != entities[subject].type:
+                continue
+            oid, _ = resolve(otype, oname)
+            if oid is not None and oid in entities:
+                out.setdefault((subject, predicate, oid), set()).add(doc_id)
+        return out
+
     # -- relations --------------------------------------------------------------------
 
     def _relations(
@@ -174,8 +276,11 @@ class GraphBuilder:
         pending: list[_PendingRelation],
         entities: dict[str, _Entity],
         report: GraphBuildReport,
+        extracted: dict[tuple[str, str, str], set[str]] | None = None,
     ) -> dict[tuple[str, str, str], set[str]]:
         out: dict[tuple[str, str, str], set[str]] = {}
+        for triple, docs in (extracted or {}).items():
+            out.setdefault(triple, set()).update(docs)
         # Targets that create entities first, so label matching can find them too.
         for p in sorted(pending, key=lambda p: p.target.match_label is not None):
             obj = self._target(p, entities, report)
@@ -297,3 +402,19 @@ class GraphBuilder:
                 "VALUES (%s, %s, %s, %s)",
                 [(e, c, start, end) for (e, c), (start, end) in mentions.items()],
             )
+
+
+def _checked_value(value: Any, pdef: PropertyDef) -> PropertyValue | None:
+    """A stored extracted value if it still fits the property, else None."""
+    try:
+        if isinstance(value, bool):
+            checked: PropertyValue = convert_value("true" if value else "false", pdef)
+        elif isinstance(value, str | int | float):
+            checked = convert_value(str(value), pdef)
+        else:
+            return None
+    except ValueError:
+        return None
+    if pdef.enum and checked not in pdef.enum:
+        return None
+    return checked

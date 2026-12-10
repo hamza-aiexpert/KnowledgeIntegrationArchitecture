@@ -23,6 +23,7 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
+import logging
 import os
 import re
 import shutil
@@ -45,6 +46,8 @@ from open_context.core.ontology_draft import (
     render_draft,
     write_draft,
 )
+
+log = logging.getLogger(__name__)
 
 _NAME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]{0,63}$")
 _DATATYPES = frozenset({"string", "integer", "number", "date", "boolean"})
@@ -136,20 +139,26 @@ class ProposalResult:
 
 
 def require_local_llm(settings: Settings) -> None:
-    """Refuse any LLM that is not a local Ollama server.
+    """Refuse any LLM that is not a local Ollama server, unless allowed.
 
-    Document text is sent in the prompt, so the same rule as answers applies:
-    nothing leaves the machine.
+    Document text is sent in the prompt, from every new document whatever its
+    ACL, so by default nothing leaves the machine. ``llm.allow_remote_documents``
+    (set by an admin in the Settings tab, D62) lifts this for OpenAI or a remote
+    Ollama server.
     """
+    if settings.llm.provider == "none":
+        raise OntologyProposalError("no LLM is configured (llm.provider: none)")
+    if settings.llm.allow_remote_documents:
+        return  # the admin chose to send document text to this model (D62)
     if settings.llm.provider != "ollama":
         raise OntologyProposalError(
-            "ontology propose reads document text; set llm.provider: ollama "
-            "(a local server) to use it"
+            "this reads document text; use a local Ollama server, or allow sending "
+            "document text to the model in the Settings tab (llm.allow_remote_documents)"
         )
     host = urlsplit(settings.llm.ollama_url).hostname or ""
     if host not in _LOOPBACK:
         raise OntologyProposalError(
-            "ontology propose needs Ollama on this machine "
+            "this needs Ollama on this machine, or llm.allow_remote_documents "
             f"(llm.ollama_url is {settings.llm.ollama_url!r})"
         )
 
@@ -164,9 +173,28 @@ def build_proposal_llm(settings: Settings) -> LLMProvider | None:
     from open_context.core.llm import build_llm
 
     cfg = settings.llm.model_copy(
-        update={"timeout_s": max(settings.llm.timeout_s, PROPOSAL_TIMEOUT_S)}
+        update={
+            "timeout_s": max(settings.llm.timeout_s, PROPOSAL_TIMEOUT_S),
+            # JSON replies listing many types or entities are longer than answers.
+            "max_output_tokens": max(settings.llm.max_output_tokens, 2000),
+        }
     )
+    if settings.llm.allow_remote_documents and not _is_local(settings):
+        log.warning("document text is sent to %s (llm.allow_remote_documents)", _llm_host(settings))
     return build_llm(cfg)
+
+
+def _llm_host(settings: Settings) -> str:
+    url = (
+        settings.llm.ollama_url
+        if settings.llm.provider == "ollama"
+        else settings.llm.openai_base_url
+    )
+    return urlsplit(url).hostname or "?"
+
+
+def _is_local(settings: Settings) -> bool:
+    return settings.llm.provider == "ollama" and _llm_host(settings) in _LOOPBACK
 
 
 def parse_reply(text: str) -> dict[str, object] | None:

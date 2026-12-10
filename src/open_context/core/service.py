@@ -11,14 +11,22 @@ be written, the call fails and nothing is returned (fail closed).
 from __future__ import annotations
 
 import logging
+import os
 import re
 import time
 from collections.abc import Callable, Mapping
 from typing import TypeVar
+from urllib.parse import urlsplit
 
 from open_context.core.answer import build_prompt, parse_reply
 from open_context.core.audit import AuditLog
-from open_context.core.config import Settings
+from open_context.core.config import (
+    LLMConfig,
+    Settings,
+    read_runtime_llm,
+    with_runtime_llm,
+    write_runtime_llm,
+)
 from open_context.core.embeddings import build_embedder
 from open_context.core.feedback import FeedbackStore, FeedbackTargetNotFoundError
 from open_context.core.folder_admin import AdminConflictError, AdminRequestError, FolderAdmin
@@ -44,6 +52,8 @@ from open_context.core.models import (
     GraphTypeInfo,
     Identity,
     IngestActivity,
+    LLMSettings,
+    LLMSettingsUpdate,
     SearchResults,
     SourceStatus,
     UploadRequest,
@@ -121,6 +131,7 @@ class ContextService:
         ontology: Ontology | None = None,
         admin: FolderAdmin | None = None,
         on_close: Callable[[], None] = lambda: None,
+        llm_from_settings: bool = False,
     ) -> None:
         self._settings = settings
         self._directory = directory
@@ -131,6 +142,11 @@ class ContextService:
         self._audit = audit
         self._feedback = feedback
         self._llm = llm
+        # With llm_from_settings the model follows the Settings tab (D62): it is
+        # rebuilt when the runtime file changes. Replaced clients are closed at close().
+        self._llm_from_settings = llm_from_settings
+        self._llm_mtime = self._runtime_mtime()
+        self._retired_llms: list[LLMProvider] = []
         self._graph = graph
         self._ontology = ontology
         self._ontology_mtime = self._ontology_file_mtime() if ontology is not None else None
@@ -144,6 +160,7 @@ class ContextService:
         ``llm`` overrides the provider from ``settings.llm`` (tests pass a fake).
         """
         db = Database(settings.database.url)
+        from_settings = llm is None
         llm = llm or build_llm(settings.llm)
         ontology = (
             load_ontology(settings.graph.ontology, settings) if settings.graph.ontology else None
@@ -167,11 +184,90 @@ class ContextService:
             graph=PgGraphReader(db, report_hidden=settings.retrieval.report_hidden_count),
             ontology=ontology,
             on_close=close,
+            llm_from_settings=from_settings,
         )
 
     def close(self) -> None:
         """Release resources (connection pool)."""
         self._on_close()
+        for old in self._retired_llms:
+            if (old_close := getattr(old, "close", None)) is not None:
+                old_close()
+
+    # -- LLM choice (Settings tab, D62) ---------------------------------------------
+
+    def _runtime_mtime(self) -> int | None:
+        try:
+            return self._settings.runtime_file.stat().st_mtime_ns
+        except OSError:
+            return None
+
+    def _current_llm(self) -> LLMProvider | None:
+        """The answer model, rebuilt if the Settings tab saved a new choice."""
+        if not self._llm_from_settings:
+            return self._llm
+        mtime = self._runtime_mtime()
+        if mtime == self._llm_mtime:
+            return self._llm
+        self._llm_mtime = mtime
+        cfg = with_runtime_llm(self._settings.configured_llm, self._settings.runtime_file)
+        if cfg == self._settings.llm:
+            return self._llm
+        self._settings.llm = cfg
+        if self._llm is not None:
+            self._retired_llms.append(self._llm)  # may still serve a request in flight
+        self._llm = build_llm(cfg)
+        log.info("LLM for answers is now %s", self._llm.model_id if self._llm else "off")
+        return self._llm
+
+    def _llm_view(self) -> LLMSettings:
+        cfg = self._settings.llm
+        remote = cfg.provider == "openai" or (
+            cfg.provider == "ollama"
+            and (urlsplit(cfg.ollama_url).hostname or "") not in ("127.0.0.1", "localhost", "::1")
+        )
+        return LLMSettings(
+            provider=cfg.provider,
+            model=cfg.model,
+            allow_remote_documents=cfg.allow_remote_documents,
+            ollama_url=cfg.ollama_url,
+            openai_base_url=cfg.openai_base_url,
+            openai_key_env=cfg.openai_api_key_env,
+            openai_key_present=bool(os.environ.get(cfg.openai_api_key_env)),
+            documents_leave_machine=remote and cfg.allow_remote_documents,
+            saved_in_ui=bool(read_runtime_llm(self._settings.runtime_file)),
+        )
+
+    def llm_settings(self, user_id: str, channel: str = "api") -> LLMSettings:
+        """The LLM settings in effect (admins only; never the API key)."""
+        self._current_llm()
+        out, base = self._admin_call(user_id, "admin_llm_settings", channel, "", self._llm_view)
+        self._audit.record(**base, status="ok")  # type: ignore[arg-type]
+        return out
+
+    def set_llm_settings(
+        self, user_id: str, update: LLMSettingsUpdate, channel: str = "api"
+    ) -> LLMSettings:
+        """Save an LLM choice for the API and the watcher (admins only, audited)."""
+
+        def save() -> LLMSettings:
+            try:
+                LLMConfig.model_validate(
+                    {**self._settings.configured_llm.model_dump(), **update.model_dump()}
+                )
+            except ValueError as e:
+                raise AdminRequestError(f"invalid LLM settings: {e}") from None
+            write_runtime_llm(self._settings.runtime_file, update.model_dump())
+            self._llm_mtime = -1  # force a rebuild now
+            self._current_llm()
+            return self._llm_view()
+
+        target = f"{update.provider}:{update.model}"
+        if update.allow_remote_documents:
+            target += " +documents"
+        out, base = self._admin_call(user_id, "admin_set_llm_settings", channel, target, save)
+        self._audit.record(**base, status="ok")  # type: ignore[arg-type]
+        return out
 
     # -- identity -----------------------------------------------------------------
 
@@ -250,7 +346,7 @@ class ContextService:
     @property
     def answers_enabled(self) -> bool:
         """True if an LLM is configured for answer generation."""
-        return self._llm is not None
+        return self._current_llm() is not None
 
     def answer(
         self, user_id: str, query: str, k: int | None = None, channel: str = "api"
@@ -265,7 +361,7 @@ class ContextService:
         query = (query or "").strip()
         identity = self._resolve(user_id, "answer", channel, query=query[:MAX_QUERY_CHARS])
         principals = self._policy.principals_for(identity)
-        llm = self._llm
+        llm = self._current_llm()
         base: dict[str, object] = {
             "user_id": identity.user_id,
             "principals": principals,

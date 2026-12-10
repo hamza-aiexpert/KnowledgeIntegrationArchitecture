@@ -19,6 +19,7 @@ from open_context.core.models import SearchHit
 from open_context.net import trusted_host_list
 from open_context.ui import views
 from open_context.ui.admin_tabs import build_admin_tabs
+from open_context.ui.settings_tab import build_settings_tab
 
 if TYPE_CHECKING:
     pass
@@ -155,6 +156,7 @@ def build_ui(client: OpenContextClient) -> gr.Blocks:
 
         # Admin tabs (Add data, Access): the API decides who is an admin.
         build_admin_tabs(client, identity)
+        build_settings_tab(client, identity)
 
         def do_search(
             user: str | None, q: str | None, n: float
