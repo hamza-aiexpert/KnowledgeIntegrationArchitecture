@@ -22,6 +22,7 @@ from open_context.core.connectors import build_connector, source_info
 from open_context.core.connectors.folder import AclManifestError
 from open_context.core.connectors.postgres import PostgresSourceError
 from open_context.core.embeddings import build_embedder
+from open_context.core.ingest.activity import INGEST_LOCK_ID, record_activity
 from open_context.core.ingest.fingerprint import ontology_fingerprint, source_fingerprint
 from open_context.core.ingest.pipeline import IngestPipeline
 from open_context.core.models import GraphBuildReport, IngestReport
@@ -30,7 +31,6 @@ from open_context.core.store.pg_store import PgStore
 
 log = logging.getLogger(__name__)
 
-INGEST_LOCK_ID = 0x0C0_1A6E57
 GRAPH_KEY = "graph"
 
 
@@ -124,6 +124,7 @@ class IngestRunner:
         pipeline = self._ready()
         results: list[SourceResult] = []
         for cfg in sources:
+            record_activity(self.url, "ingesting", cfg.id)
             try:
                 fingerprint: str | None = source_fingerprint(self._settings, cfg)
             except Exception as e:  # only means "cannot skip it next time"
@@ -141,6 +142,10 @@ class IngestRunner:
             results.append(result)
         return results
 
+    def finished(self, heartbeat_s: int | None = None) -> None:
+        """Record that no run is in progress (for the debug banner, D59)."""
+        record_activity(self.url, "idle", heartbeat_s=heartbeat_s)
+
     def build_graph(self) -> GraphBuildReport:
         """Rebuild the graph and record the ontology's fingerprint.
 
@@ -152,6 +157,7 @@ class IngestRunner:
         path = self._settings.graph.ontology
         if path is None:
             raise ValueError("no ontology configured (graph.ontology)")
+        record_activity(self.url, "graph")
         fingerprint = ontology_fingerprint(path)
         ontology = load_ontology(path, self._settings)
         report = GraphBuilder(self.url, ontology).build()

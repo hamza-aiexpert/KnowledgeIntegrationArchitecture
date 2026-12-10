@@ -9,10 +9,11 @@ from __future__ import annotations
 
 import math
 import re
-from collections.abc import Callable
 from dataclasses import dataclass
 from html import escape
 from typing import Any, Literal
+
+import httpx
 
 from open_context.api_client import ApiError, OpenContextClient
 from open_context.core.models import (
@@ -21,6 +22,7 @@ from open_context.core.models import (
     GraphRelationInfo,
     GraphSchema,
     GraphSource,
+    IngestActivity,
     SearchHit,
 )
 
@@ -546,79 +548,53 @@ def run_ontology_schema(client: OpenContextClient, user: str | None) -> Ontology
     return OntologyView(status, render_ontology_svg(schema))
 
 
-# -- ontology proposal (operator action) -------------------------------------------
-
-ProposeFn = Callable[..., Any]
+# -- debug: ingest activity (D59) ------------------------------------------------
 
 
-@dataclass
-class ProposalView:
-    """Result of one proposal pass, formatted for the UI."""
+def _ago(seconds: float) -> str:
+    s = max(0, int(seconds))
+    if s < 60:
+        return f"{s} s"
+    if s < 3600:
+        return f"{s // 60} min {s % 60} s"
+    return f"{s // 3600} h {s % 3600 // 60} min"
 
-    status: str
-    html: str
 
-
-def run_proposal(propose: ProposeFn | None, *, force: bool = True) -> ProposalView:
-    """Run the injected proposer and format the candidate summary.
-
-    This is an operator action (like ``oc ontology propose``), not a caller
-    request: the funnels in ``ui/app.py`` build the local-only LLM client. It
-    never applies the candidate to the configured ontology.
-    """
-    if propose is None:
-        return ProposalView("Proposal is not configured for this UI process.", "")
+def ingest_activity(client: OpenContextClient) -> IngestActivity | None:
+    """The API's ingest activity, or None if the API cannot be reached."""
     try:
-        result = propose(force=force)
-    except ValueError as e:  # OntologyProposalError / OntologyDraftError
-        return ProposalView(f"⚠️ {e}", "")
-    except Exception as e:  # a silent failure leaves the button looking dead
-        return ProposalView(f"⚠️ Proposal failed: {type(e).__name__}: {e}", "")
-
-    if not result.types_added and not result.relations_added:
-        notes = "".join(f"<li>{escape(n)}</li>" for n in result.notes)
-        return ProposalView(
-            "No additions proposed.",
-            '<div class="oc-proposal"><p><b>No additions proposed.</b> '
-            f"{_chunk_phrase(result.chunks_sent)} were considered; nothing was written.</p>"
-            + (f"<ul>{notes}</ul>" if notes else "")
-            + "</div>",
-        )
-
-    added: list[str] = []
-    if result.types_added:
-        added.append(
-            "New types: " + ", ".join(f"<code>{escape(n)}</code>" for n in result.types_added)
-        )
-    if result.relations_added:
-        added.append(
-            "New relations: "
-            + ", ".join(f"<code>{escape(n)}</code>" for n in result.relations_added)
-        )
-    written = (
-        f"<p>Candidate written to <code>{escape(str(result.written))}</code> — validated, "
-        "<b>not applied</b>. Review it, then merge it into <code>ontology.yaml</code> "
-        "(or point <code>graph.ontology</code> at it) and rebuild the graph.</p>"
-        if result.written is not None
-        else "<p>The candidate could not be written.</p>"
-    )
-    notes = "".join(f"<li>{escape(n)}</li>" for n in result.notes)
-    html = (
-        '<div class="oc-proposal">'
-        f"<p><b>{len(result.types_added)} type(s), {len(result.relations_added)} relation(s)</b> "
-        f"from {_chunk_phrase(result.chunks_sent)} · model "
-        f"<code>{escape(result.llm_model or 'unknown')}</code></p>"
-        + "".join(f"<p>{line}</p>" for line in added)
-        + written
-        + (f"<ul>{notes}</ul>" if notes else "")
-        + "</div>"
-    )
-    status = (
-        f"Proposal done: {len(result.types_added)} type(s), "
-        f"{len(result.relations_added)} relation(s)."
-    )
-    return ProposalView(status, html)
+        return client.ingest_activity()
+    except (ApiError, httpx.HTTPError):  # the API may be restarting
+        return None
 
 
-def _chunk_phrase(chunks: int) -> str:
-    return f"{chunks} new chunk{'s' if chunks != 1 else ''}"
+def render_ingest_activity(a: IngestActivity | None) -> str:
+    """One debug line about ingestion. Holds only a phase, a source id and times."""
+    tag = '<span class="oc-badge oc-debug">DEBUG</span> '
+    if a is None:
+        return f'<div class="oc-debugbar">{tag}Ingest status unavailable (API not reachable).</div>'
+    if not a.enabled:
+        return ""
+    since = ""
+    if a.now is not None and a.started_at is not None:
+        since = _ago((a.now - a.started_at).total_seconds())
+    checked = ""
+    if a.now is not None and a.updated_at is not None:
+        checked = _ago((a.now - a.updated_at).total_seconds())
+    src = f"<b>{escape(a.source_id)}</b>" if a.source_id else "a source"
+    text = {
+        "ingesting": f"🔄 Updating the knowledge base from {src} (for {since}). "
+        "New or changed files become searchable one by one as they are processed.",
+        "graph": f"🔄 Rebuilding the knowledge graph (for {since}). Search is already up to date.",
+        "proposal": f"🔄 Asking the local model for ontology additions (for {since}). "
+        "Search is already up to date.",
+        "waiting": f"⏳ Change seen in {src}; it is ingested on the next check, once the "
+        "files have stopped changing.",
+        "interrupted": "⚠️ The last update stopped before it finished (was the watcher or "
+        "launcher closed?). It is retried when the watcher runs again.",
+        "stopped": f"⚠️ The watcher has not checked for changes for {checked}: new files "
+        "are not picked up until the launcher or <code>oc watch</code> runs again.",
+        "idle": f"✅ Up to date. Last check {checked} ago.",
+        "unknown": "No ingest has reported its status yet.",
+    }[a.phase]
+    return f'<div class="oc-debugbar">{tag}{text}</div>'

@@ -162,11 +162,36 @@ class IngestReport(BaseModel):
     source_id: str
     documents_seen: int = 0
     documents_written: int = 0
+    documents_unchanged: int = 0
+    """Seen, identical to the stored version, and therefore not rewritten."""
     documents_removed: int = 0
     chunks_written: int = 0
     errors: list[str] = Field(default_factory=list)
     started_at: AwareDatetime
     finished_at: AwareDatetime | None = None
+
+
+IngestPhase = Literal[
+    "idle", "waiting", "ingesting", "graph", "proposal", "interrupted", "stopped", "unknown"
+]
+
+
+class IngestActivity(BaseModel):
+    """What ingestion is doing right now (debug banner, D59).
+
+    Deliberately holds no file names and no document counts: it is shown to
+    every user, and either would reveal documents a user may not read.
+    """
+
+    enabled: bool
+    """False when ``debug.ingest_status`` is off; nothing else is filled in then."""
+    phase: IngestPhase = "unknown"
+    source_id: str | None = None
+    started_at: AwareDatetime | None = None
+    """When this phase (for this source) began."""
+    updated_at: AwareDatetime | None = None
+    now: AwareDatetime | None = None
+    """The database's clock, so ages can be shown without clock skew."""
 
 
 # -- retrieval results ------------------------------------------------------------

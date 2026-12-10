@@ -170,6 +170,13 @@ without touching the others.
    transaction, ACL included, so a reader sees the old version or the new one,
    never a mix. Documents that disappeared from the source are removed.
 
+**Unchanged documents are skipped (D58).** Each run still reads the whole
+source, but a document whose content hash, ACL, media type, modification time,
+metadata and chunking settings all equal the stored version is not parsed,
+embedded or rewritten. Adding one file to a folder that holds a long PDF
+therefore parses only the new file. Any difference, including an ACL change
+alone, rewrites that document in full.
+
 **Failure handling (fail closed).** If one document fails to parse, it is
 removed rather than left with an old, possibly looser ACL. If the connector
 fails (missing table, bad manifest), the whole run stops and nothing is
@@ -295,11 +302,19 @@ to see, never easier. A deleted source document hides what it produced.
 - The state lives in the database, so changes made while the watcher was off
   are found when it starts.
 - The launcher starts the watcher automatically.
+- **Debug status (D59).** The worker writes its phase (`waiting`, `ingesting`,
+  `graph`, `proposal`, `idle`) and the source id to the one-row
+  `ingest_activity` table. `GET /v1/status/ingest` reads it when
+  `debug.ingest_status` is on; a working phase whose advisory lock is no longer
+  held is reported as `interrupted`, and an idle watcher that missed three polls
+  as `stopped`. The UI shows it as a banner. No file names or counts are stored,
+  because the banner is shown to every user.
 
-### 4.6 Ontology authoring: suggestions that a person approves
+### 4.6 Ontology authoring: candidates, and automatic additions from documents
 
-The ontology decides what the graph can contain, so it is never changed
-automatically. Three tools write **candidate** files for a person to review:
+Three tools write **candidate** files for a person to review. One path changes
+the ontology on its own: with `graph.proposal.auto_apply`, the watcher adds
+what `propose` found (D60).
 
 ```
                  ┌──────────────── config/ontology.yaml (authoritative) ───────────────┐
@@ -322,15 +337,22 @@ automatically. Three tools write **candidate** files for a person to review:
 - **propose**: sends passages that were not proposed on before (tracked by
   content hash in `ontology_proposal_state`) to the **local** Ollama model,
   which suggests new types and relations. Only a loopback Ollama URL is
-  accepted, because document text is sent. It runs from the CLI, from the UI's
-  **Propose ontology from new data** button, or after each re-ingest when
-  `graph.proposal.enabled` is on. A proposed type has no table mapping, so it
-  builds no entities until someone maps a table to it.
+  accepted, because document text is sent. It runs from the CLI, or after each
+  re-ingest when `graph.proposal.enabled` is on (there is no UI button: its
+  result named types found in documents the clicking user might not be allowed
+  to read). With `auto_apply` the watcher then **adds** the new types and
+  relations to `ontology.yaml`: text inserted at the end of the `types:` and
+  `relations:` sections (comments kept), validated with the loader, checked to
+  change nothing else, previous file backed up, atomic replace. The next poll
+  rebuilds the graph, and the API reloads the file when it changes. A proposed
+  type has no table mapping, so it builds no entities until someone maps a
+  table to it.
 - **export / import**: exchange the vocabulary as OWL/Turtle with TrustGraph
   Workbench or Protégé. Import merges edits back into a candidate draft.
 
-Every candidate is validated with the same loader the application uses, and
-nothing loads a candidate automatically.
+Every candidate is validated with the same loader the application uses. Only
+the watcher's add-only step (when `auto_apply` is on) changes `ontology.yaml`
+without a person.
 
 ---
 
@@ -364,6 +386,11 @@ nothing loads a candidate automatically.
   under a wider rule. If a folder has no `_acl.yaml` of its own and one file
   gets a special rule, the new manifest copies the inherited default so the
   other files keep their access.
+- The UI keeps it simple: **Add data** pre-ticks the folder's current readers
+  (unchanged ticks leave the rule alone); **Access** changes one thing at a
+  time (the whole folder or one file), runs the preview as **Check the change**
+  and shows **Yes, save** only when something changes. The UI code is
+  `ui/admin_tabs.py` (layout, events) and `ui/admin_views.py` (formatting).
 - Nothing is ingested here: the watcher (or `oc ingest`) applies the change, with
   all its fail-closed rules. Until then search uses the previous rules.
 
@@ -422,7 +449,7 @@ instead of mixing vectors.
 | Database | `docker compose up -d db` | 5433 | — |
 | API | `oc api` | 8000 | database, Ollama |
 | MCP server | `oc mcp --transport streamable-http` | 8001 (`/mcp`) | API |
-| Web UI | `oc ui` | 7860 | API (and the database for the propose button) |
+| Web UI | `oc ui` | 7860 | API only |
 | Watcher | `oc watch` | — | database, sources, Ollama (proposals) |
 | LLM | Ollama | 11434 | — |
 
@@ -484,5 +511,5 @@ A list of every open-source component and its license is in
 | Another LLM | Implement `LLMProvider`; answers then send permitted passages to it, so check where it runs |
 
 Not built yet, and the main next steps: real authentication, row-level ACLs
-for databases, incremental (per-document) ingestion, a relevance cutoff, and an
+for databases, change data capture for databases, a relevance cutoff, and an
 end-to-end verified Docker setup. See [HANDOVER.md](HANDOVER.md), section 13.

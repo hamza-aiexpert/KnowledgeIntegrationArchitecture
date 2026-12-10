@@ -1,8 +1,9 @@
 # Open Context: MVP handover (Phase 1)
 
-State as of 2026-12-08: commit `2b48a02` plus uncommitted changes in the
-working tree (the document-based ontology proposals, the UI ontology diagram and
-propose button, spreadsheet ingestion and the extra PDF test data: D54–D56).
+State as of 2026-12-10: commits on `main` up to `2832912`, plus uncommitted
+changes in the working tree (skipping unchanged documents on re-ingest, the
+ingest debug banner, and automatic ontology updates without a UI button:
+D58–D60).
 Everything below describes code that exists in this repository. Where something
 was not built or not verified, it says so.
 
@@ -30,17 +31,15 @@ permission-filtered hybrid search to:
 
 All four go through one core class, `ContextService`
 (`src/open_context/core/service.py`). The MCP server and the UI are HTTP
-clients of the API; they contain no access logic. One UI exception: the
-**Propose ontology from new data** button (D55) runs the operator-side proposal
-in the `oc ui` process, the same local-Ollama job as `oc ontology propose`, and
-never touches the configured ontology.
+clients of the API; they contain no access logic. (The UI's former propose
+button was removed in D60; the watcher now proposes and applies.)
 
 ## 2. Status at handover
 
 | Area | Status |
 |---|---|
 | Phase 1 slices 1–9 | Built and committed locally (9 slice commits, then the graph, watch, drafting and docs changes) |
-| Tests | 558 collected: 555 pass, 3 skipped (Docling tests, opt-in with `OC_RUN_ML=1`); run on 2026-12-08 with the test database |
+| Tests | 564 collected: 561 pass, 3 skipped (Docling tests, opt-in with `OC_RUN_ML=1`); run on 2026-12-09 with the test database, after the re-ingest skip (D58) and the ingest debug banner (D59) |
 | Lint / format / types | `ruff check`, `ruff format --check`, `mypy --strict`: clean |
 | Eval (real model) | 37/37 cases, hit@5 27/27, MRR 0.948, **0 permission violations** |
 | uv (non-Docker) path | Run live: API, MCP over streamable HTTP, UI, ingest, eval |
@@ -51,14 +50,15 @@ never touches the configured ontology.
 | Ontology drafts (added after Phase 1) | Built (D51, D52): `oc ontology draft` introspects the configured Postgres tables and writes a validated candidate YAML; never applied automatically. `--llm` adds an optional local-Ollama naming/description review |
 | OWL/Turtle exchange (added after Phase 1) | Built (D53): `oc ontology export` writes OWL/Turtle for TrustGraph/Protégé; `oc ontology import` merges an edited file into a candidate draft. Import needs the optional `trustgraph` extra; nothing at request time depends on TrustGraph |
 | Ontology proposals from new documents (added after Phase 1) | Built (D54): `oc ontology propose` sends only chunks not proposed before (content hashes in `ontology_proposal_state`) to local Ollama and writes a validated candidate (`ontology.proposed.yaml`). `graph.proposal.enabled` makes `oc watch` run it after a re-ingest. Never applied; proposed types have no mapping, so they build no entities until a source table maps to them |
-| UI ontology diagram and propose button (added after Phase 1) | Built (D55): the **Knowledge graph** tab draws the caller's visible ontology as SVG from `GET /v1/graph/schema` and offers **Propose ontology from new data**, which runs the D54 pass in the `oc ui` process and shows counts, new names, candidate path and notes. Disabled when `oc ui` starts without settings or a database URL; failures are shown in the tab; never applies |
+| UI ontology diagram (added after Phase 1) | Built (D55): the **Knowledge graph** tab draws the caller's visible ontology as SVG from `GET /v1/graph/schema`. Its propose button was removed in D60 |
+| Automatic ontology updates | Built (D60): with `graph.proposal.auto_apply` (on in the sample config) the watcher adds proposed types and relations to `ontology.yaml` (add-only, validated, backup in `config/ontology_backups/`); the API reloads the changed file |
 | Spreadsheet ingestion (added after Phase 1) | Built (D56): `.xlsx` files in a folder source are parsed by Docling into Markdown tables and become searchable/answerable documents with normal ACLs and freshness (e.g. the party budget answers "photography $2,950"). They add no graph entities; the graph still needs Postgres mappings (D54) |
-| Admin data and access tabs (added after Phase 1) | Built (D57): **Add data** uploads a file into a folder source and **Access** edits a folder's `_acl.yaml` with a per-user gains/losses preview, version check and backup. Only the `admins` group (demo user `admin`, who reads no documents) may use them; everyone else gets 403/view-only. Changes are ingested by `oc watch` |
+| Admin data and access tabs (added after Phase 1) | Built (D57), then simplified: **Add data** uploads a file into a folder source (readers pre-ticked from the folder) and **Access** changes who can read the whole folder or one file, one change at a time: **Check the change** lists who will gain or lose which files, then **Yes, save** (version check and backup). Only the `admins` group (demo user `admin`, who reads no documents) may use them; everyone else gets 403/view-only. Changes are ingested by `oc watch` |
 | LLM answers (added after Phase 1) | Built (D44, D46): local Ollama for answers and the optional ontology review; OpenAI is not configured. Run live against Ollama `qwen2.5:7b` |
 
 ### 2.1 Work completed, in order
 
-28 commits on `main`.
+Commits on `main` up to `2832912`, then this documentation update.
 
 | Stage | What was built | Commits / decisions |
 |---|---|---|
@@ -71,7 +71,8 @@ never touches the configured ontology.
 | **Automatic re-ingest** | `oc watch` detects changed files, rows and config and re-ingests; launcher starts it | `f0cc7fc`, D50 |
 | **Ontology authoring** | Draft from the database schema, optional local-LLM naming review; OWL/Turtle exchange with TrustGraph/Protégé and its testing guide | `d679177`–`2b48a02`, D51–D53 |
 | **Ontology from new data, docs** | Ontology proposals from new documents (CLI, watcher, UI button); ontology diagram in the UI; `.xlsx` ingestion; four extra test PDFs with their golden set; API/MCP smoke-test scripts; UI walkthrough recording; user guide and architecture docs | `f2325f5`, `6b4905c`, `86c2bc6`, D54–D56 |
-| **Admin data and access** | Admin **Add data** and **Access** tabs over `/v1/admin/*` (`core/folder_admin.py`), `admin` demo user, `facilities/` sample folder | D57 |
+| **Ingest speed and status** | Re-ingest skips unchanged documents (D58); a missing file's ACL rule no longer blocks saving its folder (D57); a debug banner shows what ingestion is doing (D59, `core/ingest/activity.py`, `GET /v1/status/ingest`, migration 006); the watcher applies ontology proposals and the UI propose button is gone (D60) | D58–D60 (not committed yet) |
+| **Admin data and access** | Admin **Add data** and **Access** tabs over `/v1/admin/*` (`core/folder_admin.py`), `admin` demo user, `facilities/` sample folder; then the tabs were simplified (one reader list, one change at a time, check then save; layout in `ui/admin_tabs.py`) | `ce2d120`, `2832912`, D57 |
 
 ## 3. Architecture
 
@@ -98,9 +99,7 @@ The full explanation, with a diagram for each flow, is in
 - Every content-returning query filters by ACL **inside SQL**: passages by
   overlap with the caller's principals, graph items only if the caller may read
   **every** source document (D48).
-- The UI and MCP server are thin API clients. The one exception is the UI's
-  propose button, an operator action that runs the local-Ollama proposal in
-  the `oc ui` process (D55).
+- The UI and MCP server are thin API clients with no settings of their own.
 - `oc search` and `oc ingest` use the core components directly (so they are
   not audited). `oc eval` calls `ContextService` (channel `eval`), like the API.
 
@@ -127,6 +126,8 @@ src/open_context/
   api_client.py          sync (UI) and async (MCP) API clients
   mcp_server/server.py   MCP server
   ui/app.py, views.py    Gradio UI (served via FastAPI mount)
+  ui/admin_tabs.py,      Add data and Access tabs (admin only): layout/events,
+     admin_views.py        and formatting of the /v1/admin/* responses
   net.py                 Host-header allow-lists (API, UI, MCP)
   eval/                  golden-set models, runner, report table
   core/
@@ -136,6 +137,7 @@ src/open_context/
     identity.py          demo user directory (YAML)
     policy.py            principal validation and overlap policy
     service.py           ContextService
+    folder_admin.py      admin uploads and _acl.yaml changes (checks, preview, backup)
     audit.py, feedback.py
     connectors/          folder, postgres
     parsers/             text, docling, registry
@@ -151,7 +153,7 @@ src/open_context/
 config/open_context.yaml   the main config file
 config/ontology.yaml       entity types, relations and table mappings
 deploy/trustgraph/         README for the optional external TrustGraph stack (not in compose)
-sample_data/               users.yaml, docs/ (+ _acl.yaml), postgres/seed.sql, modified_dates.yaml
+sample_data/               users.yaml (incl. admin), docs/ (+ _acl.yaml), postgres/seed.sql, modified_dates.yaml
 eval/golden.yaml           37 golden cases
 scripts/                   prepare_sample_data.py, seed_sample_db.py, warm_models.py
 tests/                     unit, integration, permissions, api, mcp, ui, eval
@@ -281,12 +283,8 @@ API errors become generic tool errors ("not found", "invalid request",
   an SVG diagram — nodes carry entity and property counts, arrows are labelled
   with relation name and `(one)`, hover titles carry descriptions. No external
   script or stylesheet is used.
-- The same tab has **Propose ontology from new data** (D55): runs the local
-  Ollama pass over chunks new since the last proposal, with this process's
-  config, and shows counts, new names, the candidate path and notes. Disabled
-  when `oc ui` is started without settings. It is an operator action (reads
-  chunk text regardless of ACLs, like ingest), never an API route, and never
-  applies the candidate.
+- The tab has no propose button (removed in D60): the watcher proposes and
+  applies new types after each ingest.
 - Below the diagram: find entities by name, pick one to see its
   properties, the documents it was built from, its relations (pick a related
   entity to follow it) and the passages that mention it, plus hidden counts.
@@ -320,7 +318,7 @@ API errors become generic tool errors ("not found", "invalid request",
 | `oc eval` | `--golden`, `-k`, `--json FILE`, `--min-hit-rate X`; exit 1 on any violation or error |
 | `oc api` | `--host`, `--port` |
 | `oc mcp` | `--transport stdio\|streamable-http`, `--api-url`, `--host`, `--port` |
-| `oc ui` | `--api-url`, `--host`, `--port`; reads the config for the propose button (pass the same env as the API) |
+| `oc ui` | `--api-url`, `--host`, `--port`; reads everything through the API |
 
 Global: `--config FILE`, `-v`.
 
@@ -347,7 +345,7 @@ paths resolve against the YAML file's folder.
 | `OC_SAMPLE_READER_PASSWORD` | `seed_sample_db.py` | Password of the `oc_reader` role (default `oc-reader-dev`) |
 | `OC_ALLOWED_HOSTS` | API, UI, MCP | Extra allowed `Host` names, comma-separated, no wildcards |
 | `OC_API_URL` | `oc mcp`, `oc ui` | API base URL (default `http://127.0.0.1:8000`) |
-| `OC_LLM_PROVIDER`, `OC_LLM_MODEL` | API, CLI, UI | Answers, `oc ontology draft --llm`, `oc ontology propose`, and the UI propose button: `ollama` (this setup), `none`, or `openai` (`propose` requires local `ollama`) |
+| `OC_LLM_PROVIDER`, `OC_LLM_MODEL` | API, CLI, UI | Answers, `oc ontology draft --llm`, `oc ontology propose` and the watcher's proposal: `ollama` (this setup), `none`, or `openai` (`propose` requires local `ollama`) |
 | `OC_OLLAMA_URL`, `OC_OPENAI_BASE_URL` | API, CLI | Ollama server URL, OpenAI API URL (unused) |
 | `OPENAI_API_KEY` | API, CLI | Only if `OC_LLM_PROVIDER=openai` is set explicitly |
 | `OC_TEST_DATABASE_URL` | tests | Server where tests create throwaway databases |
@@ -384,7 +382,7 @@ The full steps are in the README. In short:
 - **uv (verified):** `uv sync --extra ml`, then copy `.env.example` to `.env`,
   then `prepare_sample_data.py`, then `seed_sample_db.py`, then `oc ingest`.
   Then `oc api`, `oc mcp --transport streamable-http` and
-  `uv run --env-file .env oc ui` (the env starts the propose button).
+  `uv run --env-file .env oc ui`.
   For `oc ontology import`, add the optional exchange dependency:
   `uv sync --extra ml --extra trustgraph`.
 - **Docker (not yet verified end to end):** `docker compose up -d --build`,
@@ -454,8 +452,15 @@ Sample data:
   not evaluated, and prompt injection from permitted documents is mitigated, not
   prevented (D44). External APIs are not used.
 - **Not built:** real
-  authentication, row-level ACLs for Postgres, incremental ingestion, any use of
-  feedback in ranking, and an admin UI.
+  authentication, row-level ACLs for Postgres, change data capture, and any
+  use of feedback in ranking.
+- **Admin tabs (D57):** only folder sources; Postgres table ACLs and users and
+  groups (`users.yaml`) are still edited by hand. Files cannot be deleted or
+  renamed from the UI. "Use the parent folder's rule" exists in the API
+  (`inherit`) but not in the UI. A change reaches search only after the next
+  ingest (about a minute with `oc watch`), so removing access is not instant.
+  The admin is a demo identity like every other user: anyone who can reach the
+  API can name it, which is why everything stays on `127.0.0.1`.
 - **No relevance cutoff.** Search always returns up to k permitted passages,
   so when the real answer is hidden or missing, weak matches fill the list.
   Example: for Alice, "salary band for a Staff Engineer" returns the onboarding
@@ -473,7 +478,8 @@ Sample data:
   TrustGraph or Protégé; the exchange is one-way and manual, OWL cannot carry
   keys, label templates or row mappings, and the graph/ACL path is unchanged.
   `oc ontology propose` (D54) grows the vocabulary from new **documents** with
-  local Ollama; it writes another candidate and never applies it. A proposed
+  local Ollama; it writes another candidate. The watcher applies its additions
+  to `ontology.yaml` when `graph.proposal.auto_apply` is on (D60). A proposed
   type has no table mapping, so it creates no entities or mentions until a
   source table maps to it — it is vocabulary for review, not new graph data.
   Chunk text is sent to the model, so only a loopback Ollama URL is accepted;
@@ -486,8 +492,11 @@ Sample data:
   for new tables are in [ontology-exchange.md](ontology-exchange.md).
   Databases ingested before this change need `oc ingest` again (the graph
   build reports rows without stored values).
-- **Full re-ingest:** every run (manual or by `oc watch`) re-parses and re-embeds the whole source, so cost
-  grows with corpus size.
+- **Re-ingest reads the whole source:** each run (manual or by `oc watch`) lists
+  every file or row and hashes it, but parses and embeds only new or changed
+  documents (D58). The first run after upgrading rewrites everything once
+  (stored documents carry no chunking setting yet). A large new PDF still takes
+  minutes on a CPU, and files added during that run wait for the next one.
 - **Full-text search** uses the `english` configuration only. OCR is disabled,
   so scanned PDFs yield no text.
 - **Demo-only data:** the identity directory is a YAML file and there is no
@@ -498,7 +507,12 @@ Sample data:
 
 ## 12. Operating notes
 
-- **Changing access:** edit `_acl.yaml` or the table `acl` in the config. With
+- **Adding files:** as the `admin` identity use the **Add data** tab, or copy
+  the file into a folder source by hand. Either way the watcher ingests it.
+- **Changing access:** for folders, use the **Access** tab as `admin` (it shows
+  who gains or loses access before saving and backs up the old file to
+  `config/acl_backups/`), or edit `_acl.yaml` by hand. For Postgres tables, edit
+  `acl` in the config. With
   `oc watch` running (the launcher starts it) the source is re-ingested within
   about a minute; otherwise run `oc ingest`. A new ACL takes effect only after
   re-ingest.
@@ -520,5 +534,6 @@ These are suggestions only; none of them is implemented.
 1. Verify the Docker path end to end, push to a remote, and get CI green.
 2. Replace the demo identity with real authentication (OIDC for API and UI, MCP authorization).
 3. Add a relevance threshold or "no good match" state, and extend the golden set with harder, larger data.
-4. Add incremental ingestion, skipping unchanged documents by content hash (`oc watch` already detects *which source* changed, D50).
+4. Make ingestion cheaper still: per-file fingerprints so a run does not hash every file, and change data capture for Postgres (unchanged documents are already skipped, D58).
 5. Add answer-quality cases (faithfulness, citation correctness) to the eval, using the local Ollama model.
+6. Extend the admin tabs: delete or rename files, manage Postgres table ACLs, and edit groups, all with the same check-then-save flow and audit.

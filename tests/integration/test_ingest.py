@@ -58,6 +58,46 @@ def test_reingest_is_idempotent(db_url: str, text_docs: Path) -> None:
     assert [r[0] for r in _chunk_rows(db_url)] == first
 
 
+def test_unchanged_documents_are_skipped(
+    db_url: str, text_docs: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A re-run parses and embeds only new or changed files."""
+    _, pipe = _setup(db_url)
+    pipe.run(FolderConnector(SRC.id, text_docs), SRC)
+    built: list[str] = []
+    original = pipe.build_document
+
+    def spy(source_id, raw, now, previous=None):  # type: ignore[no-untyped-def]
+        built.append(raw.uri)
+        return original(source_id, raw, now, previous)
+
+    monkeypatch.setattr(pipe, "build_document", spy)
+    again = pipe.run(FolderConnector(SRC.id, text_docs), SRC)
+    assert built == [] and again.documents_written == 0
+    assert again.documents_unchanged == again.documents_seen == 14
+    assert again.documents_removed == 0
+
+    (text_docs / "public" / "new_note.md").write_text("# New note\n\nHello.\n", encoding="utf-8")
+    added = pipe.run(FolderConnector(SRC.id, text_docs), SRC)
+    assert built == ["file://company-docs/public/new_note.md"]
+    assert (added.documents_written, added.documents_unchanged) == (1, 14)
+
+
+def test_acl_or_chunking_change_rewrites_affected_documents(db_url: str, text_docs: Path) -> None:
+    store, pipe = _setup(db_url)
+    pipe.run(FolderConnector(SRC.id, text_docs), SRC)
+    (text_docs / "hr" / "_acl.yaml").write_text("default: [group:hr]\n", encoding="utf-8")
+    report = pipe.run(FolderConnector(SRC.id, text_docs), SRC)
+    assert report.documents_written == 1  # salary bands lost its executives entry
+    docs = {d.uri: d for d in store.list_documents(SRC.id)}
+    assert docs["file://company-docs/hr/salary_bands_2026.md"].acl == ("group:hr",)
+    other = IngestPipeline(
+        store, FakeEmbedder(384), ParserRegistry.default(), ChunkingConfig(max_chars=800)
+    )
+    report = other.run(FolderConnector(SRC.id, text_docs), SRC)
+    assert report.documents_written == report.documents_seen and report.documents_unchanged == 0
+
+
 def test_acl_change_is_applied_on_reingest(db_url: str, text_docs: Path) -> None:
     _, pipe = _setup(db_url)
     pipe.run(FolderConnector(SRC.id, text_docs), SRC)
@@ -98,6 +138,8 @@ def test_failed_reingest_fails_closed(
         return original(source_id, raw, now, previous)
 
     monkeypatch.setattr(pipe, "build_document", flaky)
+    budget = text_docs / "finance" / "budget_2027_draft.md"
+    budget.write_text(budget.read_text(encoding="utf-8") + "\nRevised.\n", encoding="utf-8")
     report = pipe.run(FolderConnector(SRC.id, text_docs), SRC)
     assert len(report.errors) == 1
     uris = {d.uri for d in store.list_documents(SRC.id)}

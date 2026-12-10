@@ -129,6 +129,12 @@ def test_demo_users_listed(client: TestClient) -> None:
     assert {u["user_id"] for u in users} == {"admin", "alice", "bob", "carol", "dave"}
 
 
+def test_ingest_status_is_off_by_default(client: TestClient) -> None:
+    r = client.get("/v1/status/ingest")
+    assert r.status_code == 200 and r.json()["enabled"] is False
+    assert r.json()["source_id"] is None and r.json()["started_at"] is None
+
+
 def test_internal_errors_do_not_leak_details(
     settings: Settings, monkeypatch: pytest.MonkeyPatch
 ) -> None:

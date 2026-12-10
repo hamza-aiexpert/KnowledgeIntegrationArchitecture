@@ -4,7 +4,8 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 
-from open_context.core.models import SourceStatus
+from open_context.core.ingest.activity import read_activity
+from open_context.core.models import IngestActivity, SourceStatus
 from open_context.core.policy import validate_principals
 from open_context.core.store.db import Database
 
@@ -46,3 +47,11 @@ class SourceStatusReader:
                 status = "fresh"
             out.append(SourceStatus.model_validate({**r, "status": status}))
         return out
+
+    def ingest_activity(self, lock_id: int) -> IngestActivity:
+        """What ingestion is doing now (no file names or counts; see ``activity.py``)."""
+        with self._db.connection() as conn:
+            row = conn.execute("SELECT to_regclass('ingest_activity') IS NOT NULL AS ok").fetchone()
+            if not row or not row["ok"]:
+                return IngestActivity(enabled=True, phase="unknown")
+            return read_activity(conn, lock_id)

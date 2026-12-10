@@ -125,6 +125,34 @@ def test_apply_writes_backup_and_bumps_version(admin: FolderAdmin, tree: Path) -
     assert not [p for p in (tree / "eng").iterdir() if p.name.startswith(".")]
 
 
+def test_rule_for_a_missing_file_is_kept_unchanged(admin: FolderAdmin, tree: Path) -> None:
+    """A deleted file's rule must not block edits, and must not be dropped or loosened."""
+    (tree / "eng" / "shared.md").unlink()
+    eng = _folder(admin, "eng")
+    assert eng.file_rules == {"shared.md": ["group:all-staff"]}
+    for files in (eng.file_rules, {}):  # sent back unchanged, or left out
+        admin.apply(
+            AclChange(
+                source_id="docs",
+                folder="eng",
+                default=["group:engineering", "user:bob"],
+                files=files,
+                version=_folder(admin, "eng").version,
+            )
+        )
+        assert _folder(admin, "eng").file_rules == {"shared.md": ["group:all-staff"]}
+    with pytest.raises(AdminRequestError, match="no such file"):
+        admin.preview(
+            AclChange(
+                source_id="docs",
+                folder="eng",
+                default=["group:engineering"],
+                files={"shared.md": ["group:hr"]},
+                version=_folder(admin, "eng").version,
+            )
+        )
+
+
 def test_apply_refuses_stale_version(admin: FolderAdmin) -> None:
     change = AclChange(source_id="docs", folder="eng", default=["group:hr"], version="none")
     with pytest.raises(AdminConflictError):

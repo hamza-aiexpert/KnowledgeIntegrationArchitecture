@@ -126,8 +126,9 @@ class ProposalConfig(BaseModel):
     """Candidate ontology proposals from new document chunks (local Ollama).
 
     ``enabled`` makes ``oc watch`` run a proposal after a re-ingest. The draft is
-    validated and written, never applied. Document text is sent only to a local
-    Ollama server.
+    validated and written. With ``auto_apply`` the watcher also adds the new types
+    and relations to ``graph.ontology`` (add-only, validated, previous file backed
+    up to ``backup_dir``; D60). Document text is sent only to a local Ollama server.
     """
 
     enabled: bool = False
@@ -135,6 +136,8 @@ class ProposalConfig(BaseModel):
     max_chars: Annotated[int, Field(ge=1000, le=200_000)] = 20_000
     out: Path | None = None
     """Candidate file. None: ``ontology.proposed.yaml`` next to ``ontology``."""
+    auto_apply: bool = False
+    backup_dir: Path = Path("ontology_backups")
 
 
 class AdminConfig(BaseModel):
@@ -148,6 +151,14 @@ class AdminConfig(BaseModel):
     max_upload_mb: int = Field(default=20, ge=1, le=200)
     backup_dir: Path = Path("acl_backups")
     """Where a copy of every replaced ``_acl.yaml`` is kept (outside the sources)."""
+
+
+class DebugConfig(BaseModel):
+    """Developer aids. All off by default."""
+
+    ingest_status: bool = False
+    """Show what ingestion is doing (phase, source, time) as a banner in the UI (D59).
+    It never includes file names or document counts."""
 
 
 class GraphConfig(BaseModel):
@@ -281,6 +292,7 @@ class Settings(BaseModel):
     llm: LLMConfig = Field(default_factory=LLMConfig)
     graph: GraphConfig = Field(default_factory=GraphConfig)
     admin: AdminConfig = Field(default_factory=AdminConfig)
+    debug: DebugConfig = Field(default_factory=DebugConfig)
     sources: list[SourceConfig] = Field(default_factory=list)
 
     def source(self, source_id: str) -> SourceConfig:
@@ -335,6 +347,7 @@ def load_settings(path: Path | None = None) -> Settings:
     if settings.graph.ontology is not None:
         settings.graph.ontology = _resolve(base, settings.graph.ontology)
     settings.admin.backup_dir = _resolve(base, settings.admin.backup_dir)
+    settings.graph.proposal.backup_dir = _resolve(base, settings.graph.proposal.backup_dir)
     if settings.graph.proposal.out is not None:
         settings.graph.proposal.out = _resolve(base, settings.graph.proposal.out)
     for s in settings.sources:

@@ -237,7 +237,9 @@ def upload_file(
         '<div class="oc-proposal">'
         f"<p>✅ Added <b>{escape(r.path)}</b>. Who can read it: "
         f"<b>{escape(_names(r.readers, ov))}</b>.</p>"
-        '<p class="oc-muted">It shows up in search in about a minute.</p></div>',
+        '<p class="oc-muted">It is usually searchable within a minute or two. If the '
+        "folder is still processing a large file (such as a long PDF), it can take a few "
+        "minutes more: the Sources tab shows when the folder was last ingested.</p></div>",
         True,
     )
 
@@ -358,7 +360,8 @@ def run_save(
     except ApiError as e:
         return warn(str(e)), False
     return (
-        "<p>✅ Saved. Search follows the new rule in about a minute. "
+        "<p>✅ Saved. Search follows the new rule after the next ingest, usually within a "
+        "minute or two. "
         '<span class="oc-muted">(The old rule was backed up.)</span></p>',
         True,
     )

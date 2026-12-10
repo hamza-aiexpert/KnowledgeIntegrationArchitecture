@@ -24,6 +24,7 @@ from open_context.core.feedback import FeedbackStore, FeedbackTargetNotFoundErro
 from open_context.core.folder_admin import AdminConflictError, AdminRequestError, FolderAdmin
 from open_context.core.graph.reader import PgGraphReader
 from open_context.core.identity import IdentityDirectory, UnknownUserError
+from open_context.core.ingest.activity import INGEST_LOCK_ID
 from open_context.core.interfaces import AccessPolicy, DocumentReader, LLMProvider, Retriever
 from open_context.core.llm import LLMError, build_llm
 from open_context.core.models import (
@@ -42,6 +43,7 @@ from open_context.core.models import (
     GraphSchema,
     GraphTypeInfo,
     Identity,
+    IngestActivity,
     SearchResults,
     SourceStatus,
     UploadRequest,
@@ -131,6 +133,7 @@ class ContextService:
         self._llm = llm
         self._graph = graph
         self._ontology = ontology
+        self._ontology_mtime = self._ontology_file_mtime() if ontology is not None else None
         self._admin = admin or FolderAdmin(settings, directory)
         self._on_close = on_close
 
@@ -483,6 +486,28 @@ class ContextService:
             raise NotFoundError("entity not found")
         return view
 
+    def _ontology_file_mtime(self) -> int | None:
+        path = self._settings.graph.ontology
+        try:
+            return path.stat().st_mtime_ns if path is not None else None
+        except OSError:
+            return None
+
+    def _current_ontology(self) -> Ontology | None:
+        """The ontology, reloaded if its file changed (e.g. the watcher applied a
+        proposal, D60). A file that no longer loads keeps the previous version."""
+        path = self._settings.graph.ontology
+        if self._ontology is None or path is None:
+            return self._ontology
+        mtime = self._ontology_file_mtime()
+        if mtime is not None and mtime != self._ontology_mtime:
+            try:
+                self._ontology = load_ontology(path, self._settings)
+                self._ontology_mtime = mtime
+            except Exception as e:
+                log.warning("ontology reload failed (%s); keeping the old one", type(e).__name__)
+        return self._ontology
+
     def graph_schema(self, user_id: str, channel: str = "api") -> GraphSchema:
         """Entity types and relations the caller can see at least one instance of."""
         channel = _channel(channel)
@@ -490,9 +515,9 @@ class ContextService:
         principals = self._policy.principals_for(identity)
         types: dict[str, int] = {}
         preds: dict[str, int] = {}
-        if self._graph is not None and self._ontology is not None:
+        onto = self._current_ontology()
+        if self._graph is not None and onto is not None:
             types, preds = self._graph.visible_counts(principals)
-        onto = self._ontology
         schema = GraphSchema(
             types=[
                 GraphTypeInfo(
@@ -541,6 +566,16 @@ class ContextService:
             returned_ids=[s.id for s in sources],
         )
         return sources
+
+    def ingest_activity(self) -> IngestActivity:
+        """What ingestion is doing now, if ``debug.ingest_status`` is on (D59).
+
+        Not tied to a caller and not audited, like a health check: the result
+        holds a phase, a source id and times, never file names, counts or content.
+        """
+        if not self._settings.debug.ingest_status:
+            return IngestActivity(enabled=False)
+        return self._sources.ingest_activity(INGEST_LOCK_ID)
 
     def list_audit(self, user_id: str, limit: int = 50, channel: str = "api") -> list[AuditEntry]:
         """The caller's own recent audit entries (never anyone else's)."""

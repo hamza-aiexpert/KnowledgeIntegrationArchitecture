@@ -155,9 +155,8 @@ See [sample_data.md](sample_data.md) for the full list.
   pick an entity from the list. You see its properties, the documents it was
   built from (with freshness), its relations (pick a related entity to follow
   it) and the passages that mention it.
-- **Propose ontology from new data** asks the local model for new types and
-  relations in recently added text. It writes a suggestion file and changes
-  nothing (see section 7.3). It can take a few minutes on a CPU.
+- There is no propose button: new types and relations found in new documents
+  are added to the ontology automatically after each ingest (see section 7.3).
 
 Try it as different users: Carol sees contracts, Alice sees customers but no
 contracts, Dave sees only products.
@@ -168,6 +167,24 @@ contracts, Dave sees only products.
   in it. Use it to check that a newly added file arrived.
 - **Audit**: the current identity's own recent calls (from the UI, MCP or API),
   with how many results were returned and how many were hidden.
+
+### Debug banner: is the knowledge base updating?
+
+With `debug.ingest_status: true` in `config/open_context.yaml` (on in the sample
+config, off by default in code), a line marked **DEBUG** under the identity
+selector says what ingestion is doing, refreshed every 5 seconds:
+
+| Banner | Meaning |
+|---|---|
+| ⏳ Change seen in *source* | The watcher noticed a change and ingests it on its next check (about 30 s) |
+| 🔄 Updating the knowledge base from *source* | Ingest is running; new or changed files become searchable one by one |
+| 🔄 Rebuilding the knowledge graph / Asking the local model | Search is already up to date |
+| ✅ Up to date | Nothing to do; shows when the watcher last checked |
+| ⚠️ The last update stopped before it finished | The watcher or launcher was closed mid-run; it is retried when it runs again |
+| ⚠️ The watcher has not checked for changes for … | The watcher is not running, so new files are not picked up |
+
+The banner shows a source name and times only, never file names or counts,
+because every user sees it. Set it to `false` for real users.
 
 ### Add data and Access tabs (admin only)
 
@@ -215,9 +232,12 @@ The easiest way is the **Add data** tab (section 3, admin only). To do it by han
    that is `sample_data\docs` and its subfolders.
 2. Make sure an `_acl.yaml` covers it (section 5). **A file that no `_acl.yaml`
    covers is visible to nobody.**
-3. Wait about a minute. The watcher checks every 30 seconds and ingests a change
-   once it has been stable for two checks (so a file that is still copying is not
-   read half-written). The knowledge graph is rebuilt afterwards.
+3. Wait a minute or two. The watcher checks every 30 seconds and ingests a
+   change once it has been stable for two checks (so a file that is still copying
+   is not read half-written). Only new or changed files are parsed; files that
+   did not change are skipped. A large PDF or workbook can take several minutes
+   to parse on a CPU, and a file added meanwhile waits for that run to finish.
+   The knowledge graph is rebuilt afterwards.
 4. Check it: open **Sources** in the UI (the count goes up) or search for a phrase
    from the file.
 
@@ -382,14 +402,15 @@ build stops with a message naming the problem, and the previous graph stays.
 
 ### 7.3 Let the tools suggest changes
 
-None of these change `ontology.yaml`. Each writes a candidate file that you
-review, then copy into `ontology.yaml` by hand.
+The commands below write a candidate file that you review, then copy into
+`ontology.yaml` by hand. The one automatic path is the watcher's proposal from
+new documents (next list).
 
 | You have | Run | Writes |
 |---|---|---|
 | New tables in the database | `oc ontology draft` | `config/ontology.draft.yaml` |
 | The same, with nicer names and descriptions from the local model | `oc ontology draft --llm` | `config/ontology.draft.yaml` |
-| New documents | `oc ontology propose` (or the UI button) | `config/ontology.proposed.yaml` |
+| New documents | `oc ontology propose` (the watcher also does this, and applies it) | `config/ontology.proposed.yaml` |
 | A visual editor | `oc ontology export`, edit in TrustGraph or Protégé, then `oc ontology import FILE` | `config/ontology.owl`, then `config/ontology.draft.yaml` |
 
 ```powershell
@@ -406,8 +427,17 @@ Good to know:
   Ollama server.
 - A proposed type has no table behind it yet, so it creates no entities until
   you add a mapping (7.2).
-- In this setup `graph.proposal.enabled: true` is on, so the watcher also runs
-  `propose` after each re-ingest and refreshes `ontology.proposed.yaml`.
+- In this setup `graph.proposal.enabled: true` and `auto_apply: true` are on, so
+  after each re-ingest the watcher runs `propose` and **adds the new types and
+  relations to `ontology.yaml` itself** (D60). It only adds: existing entries,
+  mappings, mentions and your comments are never changed. Each time, the
+  previous file is copied to `config/ontology_backups/`, and `logs\watch.log`
+  says `ontology updated: …`. The graph is rebuilt on the next check, and the
+  API picks up the new file without a restart.
+- To undo an automatic change, copy the newest file from
+  `config/ontology_backups/` back over `config/ontology.yaml` (or
+  `git checkout -- config/ontology.yaml`). To review by hand instead, set
+  `auto_apply: false`: the watcher then only writes `ontology.proposed.yaml`.
 - `oc ontology import` needs an extra package once: `uv sync --extra ml --extra trustgraph`.
 - The full test and walkthrough for the OWL exchange is in
   [ontology-exchange.md](ontology-exchange.md).
@@ -509,7 +539,7 @@ With the launcher, each service writes to `logs\`:
 |---|---|
 | `logs\watch.log` | A new file or row did not show up; it lists each re-ingest with counts |
 | `logs\api.log` | Searches or answers fail |
-| `logs\ui.log` | The UI misbehaves, or the propose button fails |
+| `logs\ui.log` | The UI misbehaves |
 | `logs\mcp.log` | An agent cannot connect |
 
 Logs never contain document content or secrets.
@@ -548,6 +578,7 @@ launcher re-creates everything on the next run).
 | Problem | Likely cause | Fix |
 |---|---|---|
 | A new file does not appear | No `_acl.yaml` covers it, or you are a user it does not include | Add or fix `_acl.yaml`; check with a user who should see it |
+| A new file is not found right after adding it | The watcher is still processing another large file (for example a long PDF), or the launcher was closed before it finished | Wait and check `logs\watch.log` for `re-ingested`; keep the launcher open, or run `oc ingest` |
 | A new file still does not appear after 2 minutes | The watcher is not running, or the format is not supported | Check `logs\watch.log`; run `oc ingest` and read its output |
 | "ABORTED AclManifestError" in the logs | A broken `_acl.yaml` | Fix the YAML; the watcher retries when the file changes |
 | Add data / Access say "Only the admin demo identity…" | A non-admin identity is selected | Pick **Admin (Data Steward)** |
@@ -555,7 +586,7 @@ launcher re-creates everything on the next run).
 | Save says the rules "were changed since you loaded them" | Someone (or a hand edit) changed that `_acl.yaml` | Pick the folder again, redo the change, check, save |
 | Access changes do not show in search yet | The watcher has not re-ingested | Wait about a minute, or run `oc ingest` |
 | **Answer with LLM** shows a ⚠️ error | Ollama is not running or the model is missing | Start Ollama; `ollama pull qwen2.5:7b` |
-| The propose button is greyed out | The UI was started without the `.env` settings | Start it with `uv run --env-file .env oc ui` (the launcher does) |
+| The ontology gained a type you do not want | The watcher applied a proposal (D60) | Delete it from `ontology.yaml` (or restore a file from `config/ontology_backups/`); set `graph.proposal.auto_apply: false` to stop automatic changes |
 | A new entity type is not in the ontology diagram | The API loaded the ontology at start-up | Restart the API or the launcher |
 | `graph: ... issues=N` | Rows that do not fit the ontology | Read the listed issues; fix the data or the ontology |
 | "port already in use" from the launcher | Services from an earlier run are still running | Close the other window, or stop the old `oc` processes |

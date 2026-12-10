@@ -25,6 +25,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 
 from open_context.core.config import Settings
+from open_context.core.ingest.activity import record_activity
 from open_context.core.ingest.fingerprint import ontology_fingerprint, source_fingerprint
 from open_context.core.ingest.runner import (
     GRAPH_KEY,
@@ -35,8 +36,10 @@ from open_context.core.ingest.runner import (
 )
 from open_context.core.models import GraphBuildReport
 from open_context.core.ontology_propose import (
+    AppliedProposal,
     OntologyProposalError,
     ProposalResult,
+    apply_proposal,
     build_proposal_llm,
     propose_from_settings,
 )
@@ -55,6 +58,9 @@ class PollResult:
     """Sources with a change that is waiting one more poll to settle."""
     proposal: ProposalResult | None = None
     proposal_error: str | None = None
+    applied: AppliedProposal | None = None
+    """Additions written to the ontology (``graph.proposal.auto_apply``, D60)."""
+    apply_error: str | None = None
 
 
 class SourceWatcher:
@@ -76,6 +82,8 @@ class SourceWatcher:
         """Fingerprint seen on the previous poll, per key, while it differs from the store."""
         self._failed: dict[str, str] = {}
         """Fingerprint whose ingest or build failed, per key: skipped until it changes."""
+        self._heartbeat: int | None = None
+        """Poll interval while ``run`` is looping; lets the UI tell a stopped watcher (D59)."""
 
     def _current(self) -> tuple[Settings, IngestRunner]:
         try:
@@ -155,6 +163,7 @@ class SourceWatcher:
                     if onto_fp is not None:
                         self._failed[GRAPH_KEY] = onto_fp
             if settings.graph.proposal.enabled and any(r.ok for r in result.ingested):
+                record_activity(runner.url, "proposal")
                 try:
                     llm = build_proposal_llm(settings)
                     if llm is None:
@@ -167,11 +176,29 @@ class SourceWatcher:
                             close()
                 except Exception as e:
                     result.proposal_error = f"{type(e).__name__}: {e}"
+                if (
+                    settings.graph.proposal.auto_apply
+                    and result.proposal is not None
+                    and result.proposal.changed
+                ):
+                    # The changed ontology is picked up by the next poll, which
+                    # rebuilds the graph (its fingerprint no longer matches).
+                    try:
+                        result.applied = apply_proposal(settings, result.proposal)
+                    except Exception as e:
+                        result.apply_error = f"{type(e).__name__}: {e}"
+            if result.waiting:
+                record_activity(
+                    runner.url, "waiting", result.waiting[0], heartbeat_s=self._heartbeat
+                )
+            else:
+                runner.finished(self._heartbeat)
         return result
 
     def run(self, interval: float, stop: threading.Event | None = None) -> None:
         """Poll every ``interval`` seconds until ``stop`` is set (or forever)."""
         stop = stop or threading.Event()
+        self._heartbeat = max(1, round(interval))
         while not stop.is_set():
             try:
                 log_poll(self.poll())
@@ -190,10 +217,11 @@ def log_poll(result: PollResult) -> None:
             continue
         rep = r.report
         log.info(
-            "%s: re-ingested: seen=%d written=%d chunks=%d removed=%d errors=%d",
+            "%s: re-ingested: seen=%d written=%d unchanged=%d chunks=%d removed=%d errors=%d",
             r.source_id,
             rep.documents_seen,
             rep.documents_written,
+            rep.documents_unchanged,
             rep.chunks_written,
             rep.documents_removed,
             len(rep.errors),
@@ -223,3 +251,14 @@ def log_poll(result: PollResult) -> None:
             log.info("ontology proposal: no additions from %d chunk(s)", p.chunks_sent)
     if result.proposal_error:
         log.error("ontology proposal failed: %s", result.proposal_error)
+    if result.applied is not None:
+        a = result.applied
+        log.info(
+            "ontology updated: %d type(s), %d relation(s) added to %s (previous file: %s)",
+            len(a.types_added),
+            len(a.relations_added),
+            a.path,
+            a.backup,
+        )
+    if result.apply_error:
+        log.error("ontology not updated: %s", result.apply_error)

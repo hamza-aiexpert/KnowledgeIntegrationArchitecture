@@ -32,12 +32,13 @@ not see ever leaves the server.
 | Audit log and feedback | Built |
 | Ontology and knowledge graph (entities, relations, mentions) with the all-sources access rule | Built |
 | Automatic re-ingest when files, rows or config change (`oc watch`) | Built |
-| Add files and set who may read them from the web UI, with a gains/losses preview (admin only) | Built |
+| Add files and set who may read them from the web UI (admin only), with a check of who gains or loses access before saving | Built |
 | Ontology suggestions: from the schema, from new documents (local LLM), OWL exchange with TrustGraph/Protégé | Built; suggestions are never applied automatically |
 | Golden evaluation with permission-violation checks | Built: 0 violations |
 | One-click Windows launcher | Built |
 | Docker Compose path | Written, not yet verified end to end |
-| Real authentication, row-level database ACLs, incremental per-document ingestion | Not built (next steps) |
+| Skipping unchanged documents on re-ingest (only new or changed files are parsed) | Built |
+| Real authentication, row-level database ACLs | Not built (next steps) |
 
 > **Demo identity, not authentication.** Callers say who they are (`X-OC-User`
 > header, the MCP `caller` argument, the UI's identity selector). That is enough
@@ -177,7 +178,7 @@ uv run --env-file .env oc ontology draft --ignore-existing --stdout   # schema o
 `oc ontology propose` covers the other direction: new documents. It sends only
 chunks that were not proposed on before (tracked by content hash) to the local
 Ollama model, which suggests new types and relations. The result is validated,
-diffed and written to `config/ontology.proposed.yaml`; it is **never applied**.
+diffed and written to `config/ontology.proposed.yaml`; the command itself never applies it.
 Document text is sent, so only a local Ollama server is accepted. Proposed types
 have no table mapping yet, so they add vocabulary but build no graph entities
 until a source table maps to them.
@@ -188,13 +189,14 @@ uv run --env-file .env oc ontology propose --all      # re-read every chunk
 ```
 
 With `graph.proposal.enabled: true`, `oc watch` runs the same step automatically
-after a re-ingest and overwrites the candidate file; nothing is applied.
+after a re-ingest. With `graph.proposal.auto_apply: true` (on in the sample
+config) it also **adds** the new types and relations to `config/ontology.yaml`:
+add-only, validated, comments kept, the previous file copied to
+`config/ontology_backups/`; the graph is rebuilt on the next poll and the API
+reloads the file (D60).
 
 The Gradio UI's **Knowledge graph** tab draws the ontology you may see (types as
-nodes, relations as arrows with their names and cardinality) and has a
-**Propose ontology from new data** button for the same local-Ollama pass. The
-button runs in the `oc ui` process as an operator action, so start the UI with
-the same config and environment as the API (`uv run --env-file .env oc ui`).
+nodes, relations as arrows with their names and cardinality).
 
 #### Edit the ontology in TrustGraph (optional, one-way for now)
 

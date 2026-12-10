@@ -4,6 +4,8 @@ with the usual ACLs, and the knowledge graph follows."""
 from __future__ import annotations
 
 import logging
+import os
+import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -19,7 +21,9 @@ from conftest import (
     two_source_settings,
 )
 from open_context.core.config import Settings
+from open_context.core.ingest.activity import record_activity
 from open_context.core.ingest.fingerprint import folder_fingerprint
+from open_context.core.ingest.pipeline import IngestPipeline
 from open_context.core.ingest.runner import INGEST_LOCK_ID, IngestRunner, read_state
 from open_context.core.ingest.watch import SourceWatcher, log_poll
 from open_context.core.service import ContextService, NotFoundError
@@ -211,6 +215,113 @@ def test_logs_name_sources_and_counts_only(
     assert "company-docs: re-ingested" in text and "graph rebuilt" in text
     for secret in (SECRET, "OC-CANARY-CONTRACT-NORTHWIND", "OC-CANARY-EXCLUDED-COLUMN", "612000"):
         assert secret not in text
+
+
+def test_ingest_activity_is_reported(
+    setup: tuple[Settings, Path, SamplePg], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The debug banner's status (D59): phases and times only, never file names."""
+    settings, _, _ = setup
+    with _service(settings) as svc:
+        assert svc.ingest_activity().enabled is False  # off by default
+    settings.debug.ingest_status = True
+    with _service(settings) as svc:
+        w = SourceWatcher(lambda: settings)
+        w.poll()  # the store is created by the first ingest, so nothing to record yet
+        assert svc.ingest_activity().phase == "unknown"
+
+        during: list[tuple[str, str | None]] = []
+        original = IngestPipeline.run
+
+        def spy(self, connector, source):  # type: ignore[no-untyped-def]
+            a = svc.ingest_activity()
+            during.append((a.phase, a.source_id))
+            return original(self, connector, source)
+
+        monkeypatch.setattr(IngestPipeline, "run", spy)
+        w.poll()
+        assert sorted(during) == [("ingesting", "company-docs"), ("ingesting", "ops-db")]
+        done = svc.ingest_activity()
+        assert done.phase == "idle" and done.source_id is None
+        assert ".md" not in done.model_dump_json()
+
+        url = settings.database.url
+        record_activity(url, "ingesting", "company-docs")  # nobody holds the lock
+        assert svc.ingest_activity().phase == "interrupted"
+        record_activity(url, "idle", heartbeat_s=1)
+        with psycopg.connect(url, autocommit=True) as c:
+            c.execute("UPDATE ingest_activity SET updated_at = now() - interval '10 seconds'")
+        assert svc.ingest_activity().phase == "stopped"
+
+
+class _FakeLLM:
+    model_id = "fake:proposer"
+
+    def __init__(self) -> None:
+        self.calls = 0
+
+    def complete(self, system: str, user: str) -> str:
+        self.calls += 1
+        return (
+            '{"types": [{"name": "Supplier", "description": "A parts supplier."}], '
+            '"relations": [{"name": "supplies", "domain": "Supplier", "range": "Product"}]}'
+        )
+
+
+def test_proposals_are_applied_automatically(
+    setup: tuple[Settings, Path, SamplePg], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With auto_apply the watcher adds proposed types to the ontology (D60)."""
+    settings, _, _ = setup
+    assert settings.graph.ontology is not None
+    onto = settings.graph.ontology
+    before = onto.read_text(encoding="utf-8")
+    settings.graph.proposal.enabled = True
+    settings.graph.proposal.auto_apply = True
+    settings.graph.proposal.out = tmp_path / "ontology.proposed.yaml"
+    settings.graph.proposal.backup_dir = tmp_path / "backups"
+    llm = _FakeLLM()
+    monkeypatch.setattr("open_context.core.ingest.watch.build_proposal_llm", lambda _s: llm)
+
+    w = SourceWatcher(lambda: settings)
+    w.poll()
+    applied = w.poll()  # ingests, builds the graph, proposes, applies
+    assert llm.calls == 1 and applied.apply_error is None and applied.applied is not None
+    assert applied.applied.types_added == ["Supplier"]
+    text = onto.read_text(encoding="utf-8")
+    assert "Supplier:" in text and "supplies:" in text
+    assert text.startswith(before.split("\n", 1)[0])  # the header comment is kept
+    assert applied.applied.backup.read_text(encoding="utf-8") == before
+
+    rebuilt = w.poll()  # the changed ontology rebuilds the graph; nothing new to propose
+    assert rebuilt.graph is not None and rebuilt.ingested == [] and llm.calls == 1
+    with _service(settings) as svc:
+        schema = svc.graph_schema("carol")
+        # a proposed type has no mapping, so it builds no entities and is not shown
+        assert "Supplier" not in {t.name for t in schema.types}
+
+
+def test_service_reloads_a_changed_ontology(setup: tuple[Settings, Path, SamplePg]) -> None:
+    """The API picks up an ontology the watcher changed, without a restart (D60)."""
+    settings, _, _ = setup
+    assert settings.graph.ontology is not None
+    w = SourceWatcher(lambda: settings)
+    w.poll()
+    w.poll()
+    with _service(settings) as svc:
+        old = {t.name: t.description for t in svc.graph_schema("carol").types}
+        assert "Product" in old
+        path = settings.graph.ontology
+        text = path.read_text(encoding="utf-8")
+        assert old["Product"] in text
+        path.write_text(text.replace(old["Product"], "Reloaded description."), encoding="utf-8")
+        os.utime(path, ns=(time.time_ns(), time.time_ns() + 1_000_000_000))
+        new = {t.name: t.description for t in svc.graph_schema("carol").types}
+        assert new["Product"] == "Reloaded description."
+        path.write_text("types: [broken", encoding="utf-8")
+        os.utime(path, ns=(time.time_ns(), time.time_ns() + 2_000_000_000))
+        kept = {t.name: t.description for t in svc.graph_schema("carol").types}
+        assert kept["Product"] == "Reloaded description."  # a broken file keeps the last one
 
 
 def test_folder_fingerprint(tmp_path: Path) -> None:

@@ -62,6 +62,7 @@ def _print_ingest(results: list[SourceResult]) -> int:
         rep = r.report
         print(
             f"{r.source_id}: seen={rep.documents_seen} written={rep.documents_written} "
+            f"unchanged={rep.documents_unchanged} "
             f"chunks={rep.chunks_written} removed={rep.documents_removed} "
             f"errors={len(rep.errors)}"
         )
@@ -91,6 +92,7 @@ def cmd_ingest(settings: Settings, only: str | None) -> int:
         rc = _print_ingest(runner.ingest(targets))
         if settings.graph.ontology is not None:
             rc = _graph(runner) or rc
+        runner.finished()
     return rc
 
 
@@ -618,10 +620,10 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "mcp":  # needs no database settings: it only talks to the API
         logging.basicConfig(level=logging.WARNING, stream=sys.stderr)
         return cmd_mcp(args.transport, args.api_url, args.host, args.port)
-    if args.cmd == "ui":  # reads the API for data; settings only power the propose button
+    if args.cmd == "ui":  # reads everything through the API; needs no settings
         from open_context.ui.app import run as run_ui
 
-        run_ui(args.api_url, args.host, args.port, settings=load_settings(args.config))
+        run_ui(args.api_url, args.host, args.port)
         return 0
 
     logging.basicConfig(

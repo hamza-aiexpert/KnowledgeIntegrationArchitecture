@@ -34,8 +34,9 @@ llm:
 # Knowledge graph: entities and relations built from ingested rows, following the
 # ontology file. `oc ingest` rebuilds it; `oc graph build` rebuilds it alone.
 # `proposal` lets `oc watch` ask the local Ollama model for NEW types/relations
-# after new content is ingested. It writes a validated candidate file and never
-# applies it; document text goes only to this machine's Ollama server.
+# after new content is ingested. It writes a validated candidate file and, with
+# auto_apply, adds the new entries to ontology.yaml; document text goes only to
+# this machine's Ollama server.
 graph:
   ontology: ontology.yaml
   proposal:
@@ -43,6 +44,15 @@ graph:
     max_chunks: 40
     max_chars: 20000
     out: ontology.proposed.yaml
+    # Add proposed types/relations to ontology.yaml automatically (add-only,
+    # validated; the previous file is copied to backup_dir first). D60.
+    auto_apply: true
+    backup_dir: ontology_backups
+
+# Developer aid (D59): a banner in the UI saying what ingestion is doing now
+# (phase, source, time; never file names or counts). Set false in production.
+debug:
+  ingest_status: true
 
 # "Add data" and "Access" tabs in the UI (and /v1/admin/* in the API). Only demo
 # users in this group may add files to folder sources or change their _acl.yaml.

@@ -189,7 +189,7 @@ def copy_text_docs(dest: Path) -> Path:
     # facilities/ is the hands-on folder for trying new data (docs/sample_data.md);
     # it is left out so the fixture's expected counts stay fixed.
     shutil.copytree(
-        SAMPLE_DOCS, dest, ignore=shutil.ignore_patterns("*.pdf", "*.docx", "facilities")
+        SAMPLE_DOCS, dest, ignore=shutil.ignore_patterns("*.pdf", "*.docx", "*.xlsx", "facilities")
     )
     apply_sample_mtimes(dest)
     return dest

@@ -292,11 +292,10 @@ model yourself:
 uv run --env-file .env oc ontology propose
 ```
 
-You can also press **Propose ontology from new data** in the Gradio UI's
-**Knowledge graph** tab (D55). It runs the same pass in the `oc ui` process and
-shows the counts, new names, candidate path and notes. The tab also draws the
-ontology you may see, which is a quick way to check the candidate after you
-merge it.
+The watcher runs the same pass after each ingest and, with
+`graph.proposal.auto_apply` on, adds the result to `ontology.yaml` itself (D60;
+the UI's former propose button is gone). The Gradio UI's **Knowledge graph**
+tab draws the ontology you may see, which is a quick way to check a change.
 
 The command reads only chunks that are new since the last proposal, using a
 `content_hash` state table (`ontology_proposal_state`), and sends that text to

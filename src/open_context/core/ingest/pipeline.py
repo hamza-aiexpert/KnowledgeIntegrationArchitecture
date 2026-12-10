@@ -1,8 +1,11 @@
 """Ingestion pipeline: connector -> parse -> chunk -> embed -> store.
 
-Phase 1 re-ingests a whole source as a snapshot: every document is rewritten
-(atomically, ACL included) and documents that disappeared from the source are
-removed. Skipping unchanged documents is Phase 2 (incremental updates).
+Each run reads a whole source as a snapshot. A document whose content, ACL,
+modification time, metadata and chunking settings all equal the stored version
+is left as it is (no parsing, no embedding); every other document is rewritten
+atomically, ACL included. Documents that disappeared from the source are
+removed. Skipping is what makes adding one file to a folder with large PDFs
+fast: only the new or changed files are parsed.
 """
 
 from __future__ import annotations
@@ -37,6 +40,17 @@ def _content_hash(raw: RawDocument) -> str:
     return sha256_hex("\x1e".join(f"{s.location.model_dump_json()}\x1f{s.text}" for s in sections))
 
 
+def _effective_modified(raw: RawDocument, previous: Document | None, content_hash: str) -> datetime:
+    """``observed`` times (snapshot time) keep the stored value while content is unchanged."""
+    if (
+        raw.modified_at_basis == "observed"
+        and previous is not None
+        and previous.content_hash == content_hash
+    ):
+        return previous.source_modified_at
+    return raw.modified_at
+
+
 class IngestPipeline:
     """Runs one connector into the store."""
 
@@ -51,6 +65,32 @@ class IngestPipeline:
         self._embedder = embedder
         self._parsers = parsers
         self._chunking = chunking
+
+    def _metadata(self, raw: RawDocument) -> dict[str, object]:
+        return {
+            **raw.metadata,
+            "modified_at_basis": raw.modified_at_basis,
+            "chunking": f"{self._chunking.max_chars}/{self._chunking.overlap_chars}",
+        }
+
+    def is_unchanged(self, raw: RawDocument, previous: Document | None) -> bool:
+        """True if the stored ``previous`` already matches ``raw`` exactly.
+
+        Everything that affects what is stored or who may read it must match:
+        content hash, ACL, media type, modification time, metadata (which
+        includes the chunking settings) and, for pre-sectioned rows, the title.
+        """
+        if previous is None:
+            return False
+        content_hash = _content_hash(raw)
+        return (
+            previous.content_hash == content_hash
+            and tuple(previous.acl) == tuple(raw.acl)
+            and previous.media_type == raw.media_type
+            and previous.source_modified_at == _effective_modified(raw, previous, content_hash)
+            and previous.metadata == self._metadata(raw)
+            and (raw.sections is None or previous.title == raw.title)
+        )
 
     def build_document(
         self,
@@ -75,13 +115,7 @@ class IngestPipeline:
             raise ValueError(f"{raw.uri}: neither data nor sections")
 
         content_hash = _content_hash(raw)
-        modified_at = raw.modified_at
-        if (
-            raw.modified_at_basis == "observed"
-            and previous is not None
-            and previous.content_hash == content_hash
-        ):
-            modified_at = previous.source_modified_at
+        modified_at = _effective_modified(raw, previous, content_hash)
         doc = Document(
             id=document_id(source_id, raw.uri),
             source_id=source_id,
@@ -92,7 +126,7 @@ class IngestPipeline:
             source_modified_at=modified_at,
             ingested_at=now,
             acl=raw.acl,
-            metadata={**raw.metadata, "modified_at_basis": raw.modified_at_basis},
+            metadata=self._metadata(raw),
         )
         drafts = chunk_sections(sections, self._chunking.max_chars, self._chunking.overlap_chars)
         contexts = [" > ".join((title, *d.location.heading_path)) for d in drafts]
@@ -132,6 +166,10 @@ class IngestPipeline:
         for raw in connector.iter_documents():
             report.documents_seen += 1
             try:
+                if self.is_unchanged(raw, previous.get(raw.uri)):
+                    seen.append(raw.uri)
+                    report.documents_unchanged += 1
+                    continue
                 doc, chunks = self.build_document(source.id, raw, started, previous.get(raw.uri))
                 self._store.replace_document(doc, chunks)
             except Exception as e:  # keep going; one bad file must not stop the run

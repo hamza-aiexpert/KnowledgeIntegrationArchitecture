@@ -406,10 +406,19 @@ class FolderAdmin:
         default = self._known(list(change.default))
         files: dict[str, tuple[str, ...]] = {}
         present = {p.name for p in self._files(folder, recursive=False)}
+        own, _ = self._own_manifest(folder)
+        # A rule for a file that is not in the folder (deleted, or not copied yet)
+        # is kept exactly as stored: dropping it would let the file fall back to
+        # the default, possibly a looser rule, if it comes back. It can be sent
+        # back unchanged or left out, but not edited.
+        kept = {k: v for k, v in (own.files if own else {}).items() if k not in present}
         for name, acl in change.files.items():
             if name not in present:
+                if name in kept and tuple(acl) == tuple(kept[name]):
+                    continue
                 raise AdminRequestError(f"no such file in this folder: {name}")
             files[name] = tuple(self._known(list(acl)))
+        files.update(kept)
         return AclManifest(default=tuple(default), files=files)
 
     def _diff(self, sid: str, root: Path, folder: Path, new: AclManifest | None) -> AclPreview:

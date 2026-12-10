@@ -25,6 +25,7 @@ from open_context.core.models import (
     EntityView,
     FeedbackReceipt,
     GraphSchema,
+    IngestActivity,
     SearchResults,
     SourceStatus,
     UploadRequest,
@@ -103,6 +104,7 @@ _RECEIPT = TypeAdapter(FeedbackReceipt)
 _SOURCES = TypeAdapter(list[SourceStatus])
 _AUDIT = TypeAdapter(list[AuditEntry])
 _USERS = TypeAdapter(list[DemoUser])
+_ACTIVITY = TypeAdapter(IngestActivity)
 _ENTITIES = TypeAdapter(EntitySearchResults)
 _ENTITY = TypeAdapter(EntityView)
 _SCHEMA = TypeAdapter(GraphSchema)
@@ -214,6 +216,10 @@ class OpenContextClient:
     def demo_users(self) -> list[DemoUser]:
         """GET /v1/demo-users."""
         return _parse(_USERS, self._http.get("/v1/demo-users"))
+
+    def ingest_activity(self) -> IngestActivity:
+        """GET /v1/status/ingest."""
+        return _parse(_ACTIVITY, self._http.get("/v1/status/ingest"))
 
     def search(self, caller: str, query: str, k: int | None = None) -> SearchResults:
         """POST /v1/search."""

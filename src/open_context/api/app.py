@@ -31,6 +31,7 @@ from open_context.core.models import (
     EntityView,
     FeedbackReceipt,
     GraphSchema,
+    IngestActivity,
     SearchResults,
     SourceStatus,
     UploadRequest,
@@ -168,6 +169,12 @@ def create_app(
     @app.get("/health")
     def health() -> dict[str, str]:
         return {"status": "ok"}
+
+    @app.get("/v1/status/ingest", response_model=IngestActivity)
+    def ingest_status(svc: Svc) -> IngestActivity:
+        """What ingestion is doing now (debug aid; ``enabled`` is false unless
+        ``debug.ingest_status`` is on). No file names, counts or content."""
+        return svc.ingest_activity()
 
     @app.get("/v1/demo-users", response_model=list[DemoUser])
     def demo_users(svc: Svc) -> list[DemoUser]:

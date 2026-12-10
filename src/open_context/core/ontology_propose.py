@@ -6,9 +6,13 @@ content hashes that were sent are recorded in ``ontology_proposal_state``
 
 The reply is a JSON list of new entity types and relations. It is merged into
 the configured ontology as a **candidate** YAML: mappings and mentions are left
-untouched, the result is validated with the normal loader, and it is never
-applied. A proposed type therefore adds vocabulary (for OWL exchange and
-review) but builds no graph entities until a source table maps to it.
+untouched and the result is validated with the normal loader. A proposed type
+adds vocabulary (for OWL exchange and review) but builds no graph entities
+until a source table maps to it.
+
+With ``graph.proposal.auto_apply`` the watcher also applies the additions to
+the configured ontology (D60, ``apply_proposal``): add-only, validated, with a
+backup of the previous file. The CLI never applies.
 
 Document text is sent to the configured LLM, so only a local Ollama server is
 accepted: ``require_local_llm`` refuses OpenAI and non-loopback URLs.
@@ -17,9 +21,13 @@ accepted: ``require_local_llm`` refuses OpenAI and non-loopback URLs.
 from __future__ import annotations
 
 import copy
+import hashlib
 import json
+import os
 import re
+import shutil
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -460,6 +468,120 @@ def _mark_proposed(url: str, hashes: list[str]) -> None:
         raise OntologyProposalError(
             f"the draft was written but the proposal state could not be saved ({type(e).__name__})"
         ) from None
+
+
+@dataclass(frozen=True)
+class AppliedProposal:
+    """Where the additions were written and where the previous file was kept."""
+
+    path: Path
+    backup: Path
+    types_added: list[str]
+    relations_added: list[str]
+
+
+def apply_proposal(settings: Settings, result: ProposalResult) -> AppliedProposal | None:
+    """Add the proposed types and relations to the configured ontology file (D60).
+
+    Add-only: existing types, relations, mappings and mentions are never changed
+    or removed, and comments in the file are kept (the new entries are inserted
+    as text at the end of the ``types:`` and ``relations:`` sections). The result
+    is validated with the normal loader before it replaces the file atomically,
+    and the previous file is copied to ``graph.proposal.backup_dir`` first.
+    Returns None if there is nothing to add.
+    """
+    path = settings.graph.ontology
+    if path is None:
+        raise OntologyProposalError("no ontology configured (graph.ontology)")
+    raw = path.read_bytes()
+    text = raw.decode("utf-8")
+    current = load_ontology(path, settings)
+    proposed_types = result.data.get("types")
+    proposed_relations = result.data.get("relations")
+    if not isinstance(proposed_types, dict) or not isinstance(proposed_relations, dict):
+        raise OntologyProposalError("the proposal has no types or relations mapping")
+    new_types = {n: proposed_types[n] for n in result.types_added if n not in current.types}
+    new_relations = {
+        n: proposed_relations[n] for n in result.relations_added if n not in current.relations
+    }
+    if not new_types and not new_relations:
+        return None
+
+    newline = "\r\n" if "\r\n" in text else "\n"
+    lines = text.replace("\r\n", "\n").split("\n")
+    if new_types:
+        lines = _insert_entries(lines, "types", new_types)
+    if new_relations:
+        lines = _insert_entries(lines, "relations", new_relations)
+    updated = newline.join(lines)
+
+    stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S%fZ")
+    tmp = path.with_name(f".{path.name}.{stamp}.tmp")
+    try:
+        tmp.write_text(updated, encoding="utf-8", newline="")
+        try:
+            check = load_ontology(tmp, settings)
+        except Exception as e:
+            raise OntologyProposalError(
+                f"the updated ontology does not validate ({type(e).__name__}); not applied"
+            ) from None
+        expected_types = set(current.types) | set(new_types)
+        expected_relations = set(current.relations) | set(new_relations)
+        if (
+            set(check.types) != expected_types
+            or set(check.relations) != expected_relations
+            or len(check.mappings) != len(current.mappings)
+            or check.mentions != current.mentions
+        ):
+            raise OntologyProposalError("the updated ontology changed more than the additions")
+        if hashlib.sha256(path.read_bytes()).digest() != hashlib.sha256(raw).digest():
+            raise OntologyProposalError("the ontology file changed meanwhile; not applied")
+        backup_dir = settings.graph.proposal.backup_dir
+        backup_dir.mkdir(parents=True, exist_ok=True)
+        backup = backup_dir / f"{path.stem}.{stamp}{path.suffix}"
+        shutil.copy2(path, backup)
+        os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
+    return AppliedProposal(path, backup, list(new_types), list(new_relations))
+
+
+def _insert_entries(lines: list[str], section: str, entries: dict[str, object]) -> list[str]:
+    """Insert YAML mapping entries at the end of a top-level block section.
+
+    A missing section is appended at the end of the file. A section written in
+    flow style (``types: {...}``) cannot be extended as text and is refused.
+    """
+    header = next(
+        (i for i, line in enumerate(lines) if re.fullmatch(rf"{section}:\s*(#.*)?", line)), None
+    )
+    block = yaml.safe_dump(entries, sort_keys=False, allow_unicode=True, width=88).rstrip("\n")
+    if header is None:
+        if any(line.startswith(f"{section}:") for line in lines):
+            raise OntologyProposalError(
+                f"'{section}:' is not a block mapping; edit the ontology by hand"
+            )
+        body = lines[:]
+        while body and not body[-1].strip():
+            body.pop()
+        return [*body, "", f"{section}:", *("  " + b for b in block.split("\n")), ""]
+    end = len(lines)
+    for i in range(header + 1, len(lines)):
+        line = lines[i]
+        if line.strip() and not line[0].isspace() and not line.startswith("#"):
+            end = i
+            break
+    indent = "  "
+    for line in lines[header + 1 : end]:
+        if line.strip() and not line.lstrip().startswith("#"):
+            indent = line[: len(line) - len(line.lstrip())]
+            break
+    last = end
+    # Back over blank lines and column-0 comments, which belong to the next section.
+    while last > header + 1 and (not lines[last - 1].strip() or lines[last - 1].startswith("#")):
+        last -= 1
+    added = [indent + b if b else b for b in block.split("\n")]
+    return [*lines[:last], *added, *lines[last:end], *lines[end:]]
 
 
 def _name(value: object) -> str | None:

@@ -10,7 +10,7 @@ from collections.abc import Iterator
 from datetime import UTC, datetime
 from html import escape
 from pathlib import Path
-from typing import Any
+from typing import Any, get_args
 
 import httpx
 import pytest
@@ -32,11 +32,11 @@ from open_context.core.models import (
     GraphSchema,
     GraphSource,
     GraphTypeInfo,
+    IngestActivity,
+    IngestPhase,
     Location,
     SearchHit,
 )
-from open_context.core.ontology import Ontology
-from open_context.core.ontology_propose import OntologyProposalError, ProposalResult
 from open_context.core.service import ContextService
 from open_context.ui import views
 from open_context.ui.app import build_ui
@@ -452,65 +452,11 @@ def test_ontology_schema_view(ui: tuple[OpenContextClient, Recorder]) -> None:
     assert "No entity types are visible" in view.html
 
 
-def _proposal(*, types: list[str], relations: list[str], chunks: int) -> ProposalResult:
-    return ProposalResult(
-        data={"types": {"Customer": {}}},
-        notes=["<script>alert(1)</script> note"],
-        existing=Ontology.model_validate({"types": {"Customer": {}}}),
-        yaml_text="",
-        written=Path("config/ontology.proposed.yaml") if types or relations else None,
-        types_added=types,
-        relations_added=relations,
-        chunks_sent=chunks,
-        llm_model="qwen2.5:7b",
-    )
-
-
-def test_run_proposal_formats_the_candidate() -> None:
-    view = views.run_proposal(
-        lambda **_kw: _proposal(types=["Supplier"], relations=["supplies"], chunks=3)
-    )
-    assert "1 type(s), 1 relation(s)" in view.html and "3 new chunks" in view.html
-    assert "<code>Supplier</code>" in view.html and "<code>supplies</code>" in view.html
-    assert "not applied" in view.html and "ontology.proposed.yaml" in view.html
-    assert "<script>" not in view.html and "&lt;script&gt;" in view.html
-    assert view.status.startswith("Proposal done")
-
-
-def test_run_proposal_no_additions_and_errors() -> None:
-    view = views.run_proposal(lambda **_kw: _proposal(types=[], relations=[], chunks=0))
-    assert "No additions proposed" in view.html and "0 new chunks" in view.html
-    assert views.run_proposal(None).status.startswith("Proposal is not configured")
-
-    def boom(**_kw: Any) -> ProposalResult:
-        raise OntologyProposalError("propose needs a local Ollama")
-
-    failed = views.run_proposal(boom)
-    assert failed.status.startswith("⚠️") and "local Ollama" in failed.status and not failed.html
-
-    def crash(**_kw: Any) -> ProposalResult:
-        raise RuntimeError("database is down")
-
-    crashed = views.run_proposal(crash)
-    assert crashed.status.startswith("⚠️ Proposal failed: RuntimeError")
-    assert "database is down" in crashed.status and not crashed.html
-
-
-def test_build_ui_propose_button_needs_a_runner(
-    ui: tuple[OpenContextClient, Recorder],
-) -> None:
+def test_ui_has_no_propose_button(ui: tuple[OpenContextClient, Recorder]) -> None:
+    """Proposals are applied by the watcher (D60); the UI offers no button for them."""
     client, _ = ui
-
-    def button_state(demo: Any) -> bool | None:
-        for comp in demo.config["components"]:
-            props = comp.get("props", {})
-            if props.get("value") == "Propose ontology from new data":
-                return props.get("interactive")
-        raise AssertionError("propose button not found")
-
-    assert button_state(build_ui(client)) is False
-    runner = lambda **_kw: _proposal(types=[], relations=[], chunks=0)  # noqa: E731
-    assert button_state(build_ui(client, runner)) is True
+    values = [c.get("props", {}).get("value") for c in build_ui(client).config["components"]]
+    assert not any(isinstance(v, str) and "Propose" in v for v in values)
 
 
 # -- admin tabs ---------------------------------------------------------------------
@@ -610,3 +556,27 @@ def test_admin_renderers_escape_names() -> None:
     html = av.render_preview(p)
     assert "<img" not in html and "<script>" not in html
     assert "will be able to read" in html and "will no longer be able to read" in html
+
+
+def test_ingest_debug_banner() -> None:
+    """Shown only when enabled; every phase renders; the source id is escaped."""
+    assert views.render_ingest_activity(IngestActivity(enabled=False)) == ""
+    assert "not reachable" in views.render_ingest_activity(None)
+    now = datetime(2026, 12, 9, 12, 0, 0, tzinfo=UTC)
+    start = datetime(2026, 12, 9, 11, 58, 30, tzinfo=UTC)
+    for phase in get_args(IngestPhase):
+        html = views.render_ingest_activity(
+            IngestActivity(
+                enabled=True,
+                phase=phase,
+                source_id="<b>x</b>",
+                started_at=start,
+                updated_at=start,
+                now=now,
+            )
+        )
+        assert "DEBUG" in html and "<b>x</b>" not in html
+    ingesting = views.render_ingest_activity(
+        IngestActivity(enabled=True, phase="ingesting", source_id="docs", started_at=start, now=now)
+    )
+    assert "<b>docs</b>" in ingesting and "1 min 30 s" in ingesting
