@@ -80,6 +80,7 @@ class RetrievalConfig(BaseModel):
 _LLM_MODEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$")
 _HTTP_URL_RE = re.compile(r"https?://[^\s/]+(/[^\s]*)?")
 _ENV_NAME_RE = re.compile(r"^[A-Z][A-Z0-9_]*$")
+_TG_ID_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}$")
 
 
 class LLMConfig(BaseModel):
@@ -169,6 +170,36 @@ class DebugConfig(BaseModel):
     It never includes file names or document counts."""
 
 
+class TrustGraphConfig(BaseModel):
+    """A local TrustGraph used as the extraction engine (D63, a prototype).
+
+    Documents are sent to it, one collection per distinct ACL, so its own store
+    keeps documents with different readers apart. Nobody queries it directly:
+    what it finds comes back into ``graph_extractions`` and follows our ACLs.
+    """
+
+    url: str = "http://127.0.0.1:8088"
+    """API gateway. Must be a loopback address unless llm.allow_remote_documents."""
+    token_env: str = "OC_TRUSTGRAPH_TOKEN"  # noqa: S105 (a variable name, not a token)
+    """Environment variable with the gateway's bearer token (never stored or logged)."""
+    flow: str = "oc-ontology"
+    """Flow started from TrustGraph's ``ontology`` blueprint."""
+    ontology_id: str = "open-context"
+    wait_seconds: Annotated[int, Field(ge=10, le=3600)] = 300
+    """How long to wait for TrustGraph to finish one document."""
+
+    @model_validator(mode="after")
+    def _check(self) -> TrustGraphConfig:
+        if not _HTTP_URL_RE.fullmatch(self.url):
+            raise ValueError("graph.extraction.trustgraph.url must be an http(s) URL")
+        if not _ENV_NAME_RE.fullmatch(self.token_env):
+            raise ValueError("graph.extraction.trustgraph.token_env must be a variable name")
+        for name in ("flow", "ontology_id"):
+            if not _TG_ID_RE.fullmatch(getattr(self, name)):
+                raise ValueError(f"graph.extraction.trustgraph.{name} is not a valid id")
+        return self
+
+
 class ExtractionConfig(BaseModel):
     """Entities found in documents by the local LLM (D61, a prototype).
 
@@ -185,6 +216,10 @@ class ExtractionConfig(BaseModel):
     """Text of one document sent to the model (its first chunks, in order)."""
     max_entities: Annotated[int, Field(ge=1, le=200)] = 30
     """Per document; extra entities in a reply are dropped."""
+    engine: Literal["llm", "trustgraph"] = "llm"
+    """``llm``: our own prompt (D61). ``trustgraph``: a local TrustGraph does the
+    extraction with its ontology flow (D63); the result goes through the same checks."""
+    trustgraph: TrustGraphConfig = Field(default_factory=TrustGraphConfig)
 
 
 class GraphConfig(BaseModel):

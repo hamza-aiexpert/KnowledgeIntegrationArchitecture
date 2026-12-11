@@ -58,6 +58,10 @@ graph:
     enabled: true
     # types: [Designer, Project]
     max_documents_per_run: 3
+    # engine: llm uses our own prompt (D61). engine: trustgraph sends documents to
+    # a local TrustGraph (deploy/trustgraph/README.md, D63); token from
+    # OC_TRUSTGRAPH_TOKEN. Same checks and ACLs either way.
+    engine: llm
 
 # Developer aid (D59): a banner in the UI saying what ingestion is doing now
 # (phase, source, time; never file names or counts). Set false in production.

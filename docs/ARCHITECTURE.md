@@ -292,6 +292,17 @@ document as their only source, so the same rule applies: a designer listed in
 an HR-only file is visible to HR only. A
 changed document's entities disappear until it is read again.
 
+**TrustGraph as the extraction engine (prototype, D63).** With
+`graph.extraction.engine: trustgraph` the same step sends each due document to a
+local TrustGraph (Cassandra graph store, `deploy/trustgraph/`) instead of our
+prompt. Our ontology goes into TrustGraph's config as OWL (JSON-LD); a flow from
+its `ontology` blueprint chunks and extracts; the triples come back through
+TrustGraph's provenance (document <- chunk <- subgraph `tg:contains` triple) and
+are checked by the same code as above before they reach `graph_extractions`.
+TrustGraph keeps its own copy, so each distinct ACL gets its own collection, the
+ports are bound to 127.0.0.1, documents go under hashed ids, and only Open
+Context holds the token. Nothing changes after `graph_extractions`.
+
 ### 4.5 Keeping the index current: `oc watch`
 
 ```

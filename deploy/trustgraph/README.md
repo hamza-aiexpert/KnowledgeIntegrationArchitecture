@@ -1,9 +1,15 @@
 # TrustGraph (optional, not part of the Open Context stack)
 
-TrustGraph is used here for one thing only: **editing and checking the ontology
-file**. Open Context still creates the ontology (`oc ontology draft [--llm]`),
-owns the YAML and builds the graph in PostgreSQL. Nothing in the request path
-depends on TrustGraph, and this folder is not wired into `docker-compose.yml`.
+TrustGraph is used here for two things, both optional:
+
+1. **Editing and checking the ontology file** (D53, below). Open Context still
+   creates the ontology (`oc ontology draft [--llm]`), owns the YAML and builds
+   the graph in PostgreSQL.
+2. **Finding entities in documents** (D63, prototype, last section): a local
+   TrustGraph with Cassandra does the extraction step instead of our own prompt.
+
+Nothing in the request path depends on TrustGraph, and this folder is not wired
+into `docker-compose.yml`.
 
 ```
 oc ontology export            -> config/ontology.owl
@@ -87,11 +93,98 @@ checks) and a walkthrough for new tables are in
 
 ## What this does not do
 
-- No TrustGraph ingestion, extraction, GraphRAG or SPARQL over Open Context
-  data. That would be a second store, and the access rule (D48: an item is
-  visible only if the caller may read **every** source document) would have to
-  be re-implemented and re-tested there.
+- No TrustGraph GraphRAG or SPARQL over Open Context data, and no caller ever
+  queries TrustGraph. The extraction engine (D63) only returns triples, which go
+  through Open Context's checks into `graph_extractions`; the access rule (D48:
+  an item is visible only if the caller may read **every** source document) stays
+  in Open Context.
 - No automated import over the TrustGraph API/WebSocket in this iteration;
   endpoint names differ between versions, so that waits for a spike.
 - No OWL inference inside Open Context. The YAML remains the schema; OWL is an
   interchange format (D53).
+
+## Extraction engine (D63, prototype)
+
+Open Context can let a local [TrustGraph](https://trustgraph.ai) find entities in
+documents instead of its own prompt (`graph.extraction.engine: trustgraph`).
+TrustGraph uses its ontology flow with our ontology; what it finds comes back into
+`graph_extractions` and goes through the same checks and ACLs as D61. Nobody queries
+TrustGraph directly.
+
+This folder holds what is needed to run it:
+
+| File | What it is |
+|---|---|
+| `config.json` | Components for TrustGraph's configurator: Pulsar, Cassandra (graph store), Qdrant (vectors), Garage (object store), recursive chunker, FastEmbed, OpenAI |
+| `prepare.py` | Turns the generated bundle into the slim, local-only setup in `run/` |
+| `run.ps1` | Start, stop or purge it; prints the gateway token |
+| `run/` | The generated deployment (gitignored: it holds random secrets) |
+
+### What `prepare.py` changes in TrustGraph's generated bundle
+
+- Drops the Docling PDF decoder (1.35 GB) and the DuckDuckGo MCP server. Open Context
+  sends plain text, and nothing should search the web.
+- Publishes only the API gateway (8088) and Workbench UI (8888), on 127.0.0.1 only.
+- Removes the UI's proxies to trustgraph.ai demo services.
+- Replaces the template's fixed Garage keys with random ones, and writes a random
+  `IAM_BOOTSTRAP_TOKEN` to `run/.env`. The OpenAI key is never written; `run.ps1`
+  passes it from `OPENAI_API_KEY`.
+
+Images (TrustGraph 2.11.9, latest stable in December 2026), about 1.15 GB to download
+and 4.4 GB on disk: `trustgraph/trustgraph-flow:2.11.9`, `trustgraph/trustgraph-ui:2.4.0`,
+`apachepulsar/pulsar:4.2.1`, `cassandra:5.0.8`, `qdrant/qdrant:v1.18.0`,
+`dxflrs/garage:v2.3.0`, `alpine:3.23.2`.
+
+### Generate `run/` (once)
+
+TrustGraph's configurator (`trustgraph-templates` on GitHub) needs `gojsonnet`, which
+has no Windows wheel. On Windows, install `jsonnet` (same API) and a one-line shim,
+and convert the templates to LF line endings (git checks them out as CRLF, which
+breaks jsonnet text blocks):
+
+```powershell
+git clone --depth 1 https://github.com/trustgraph-ai/trustgraph-templates.git
+uv venv tgvenv
+uv pip install -p tgvenv\Scripts\python.exe jsonnet==0.22.0 packaging pyyaml tabulate
+uv pip install -p tgvenv\Scripts\python.exe --no-deps .\trustgraph-templates
+Set-Content tgvenv\Lib\site-packages\_gojsonnet.py "from _jsonnet import *"
+# convert tgvenv\Lib\site-packages\trustgraph_configurator\** to LF, then:
+tgvenv\Scripts\tg-build-deployment.exe --template 2.11 --latest-stable --input deploy\trustgraph\config.json --platform docker-compose -o deploy.zip
+Expand-Archive deploy.zip generated
+uv run python deploy\trustgraph\prepare.py generated deploy\trustgraph\run
+```
+
+### Use it
+
+```powershell
+powershell -File deploy\trustgraph\run.ps1 up
+```
+
+Then set the token for Open Context (it is TrustGraph's admin API key, so treat it
+like a password) and switch the engine in `config/open_context.yaml`:
+
+```powershell
+$env:OC_TRUSTGRAPH_TOKEN = powershell -File deploy\trustgraph\run.ps1 token
+```
+
+```yaml
+graph:
+  extraction:
+    enabled: true
+    engine: trustgraph      # llm: our own prompt (D61)
+```
+
+`oc graph extract` (or the watcher) now sends due documents to TrustGraph, one
+collection per distinct ACL (`oc-acl-<hash>`), waits for the result, and rebuilds the
+graph. The Workbench at http://127.0.0.1:8888 shows what TrustGraph stored.
+
+### Limits of the prototype
+
+- **A second copy.** TrustGraph keeps the text and triples of every document it was
+  sent, in Cassandra, Qdrant and Garage. A deleted or changed document is not removed
+  there; `run.ps1 purge` deletes everything. Treat that store like the database.
+- **Its own access control is coarse.** Collections keep ACL groups apart, but the
+  token above can read every collection. That is why only Open Context talks to it.
+- **Text goes to OpenAI** (TrustGraph's LLM), like D61 with OpenAI.
+- **Slower.** Each document goes through TrustGraph's pipeline (chunking, embedding,
+  ontology selection, extraction); expect tens of seconds per document.

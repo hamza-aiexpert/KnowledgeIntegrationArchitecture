@@ -1,0 +1,42 @@
+[
+ {
+  "name": "pulsar",
+  "parameters": {}
+ },
+ {
+  "name": "cassandra",
+  "parameters": {}
+ },
+ {
+  "name": "triple-store-cassandra",
+  "parameters": {}
+ },
+ {
+  "name": "row-store-cassandra",
+  "parameters": {}
+ },
+ {
+  "name": "vector-store-qdrant",
+  "parameters": {}
+ },
+ {
+  "name": "garage",
+  "parameters": {}
+ },
+ {
+  "name": "trustgraph-base",
+  "parameters": {}
+ },
+ {
+  "name": "chunker-recursive",
+  "parameters": {}
+ },
+ {
+  "name": "embeddings-fastembed",
+  "parameters": {}
+ },
+ {
+  "name": "openai",
+  "parameters": {}
+ }
+]

@@ -168,6 +168,21 @@ class IngestRunner:
             raise ValueError("no ontology configured (graph.ontology)")
         self._ready()  # the store schema (graph_extractions) must exist
         ontology = load_ontology(path, self._settings)
+        cfg = self._settings.graph.extraction
+        if cfg.engine == "trustgraph":
+            from open_context.core.graph.trustgraph import (
+                TrustGraphClient,
+                run_trustgraph_extraction,
+            )
+
+            client = TrustGraphClient(
+                cfg.trustgraph, allow_remote=self._settings.llm.allow_remote_documents
+            )
+            record_activity(self.url, "extracting")
+            try:
+                return run_trustgraph_extraction(self.url, ontology, cfg, client, limit=limit)
+            finally:
+                client.close()
         llm = build_proposal_llm(self._settings)
         if llm is None:
             raise OntologyProposalError("llm.provider is off")

@@ -509,6 +509,23 @@ Good to know:
 - Document text goes only to the local Ollama server, unless an admin chose
   OpenAI and allowed documents in the **Settings** tab.
 
+**With TrustGraph instead (prototype, D63).** A local TrustGraph can do the
+extraction instead of our own prompt. Set it up once as described in
+`deploy\trustgraph\README.md`, then:
+
+```powershell
+powershell -File deploy\trustgraph\run.ps1 up
+$env:OC_TRUSTGRAPH_TOKEN = powershell -File deploy\trustgraph\run.ps1 token
+```
+
+and set `graph.extraction.engine: trustgraph` in `config/open_context.yaml`
+(restart the watcher from the same window, so it has the token). Everything
+else above stays the same: the same checks, the same ACLs. TrustGraph's
+Workbench at http://127.0.0.1:8888 shows what it stored. On the three demo
+designer files it took about 35 seconds per document with OpenAI behind it
+(our own prompt: about 7). TrustGraph keeps a copy of every document it was sent;
+`run.ps1 purge` deletes it.
+
 ---
 
 ## 8. Connect an AI agent (MCP)

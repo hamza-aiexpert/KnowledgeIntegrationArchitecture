@@ -34,3 +34,6 @@ config/ontology_backups/
 
 # LLM choice saved from the UI Settings tab (D62)
 config/runtime_settings.yaml
+
+# TrustGraph local deployment (generated; holds random secrets)
+deploy/trustgraph/run/
