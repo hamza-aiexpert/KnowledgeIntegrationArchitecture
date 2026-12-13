@@ -186,7 +186,7 @@ def apply_sample_mtimes(docs: Path) -> None:
 
 def copy_text_docs(dest: Path) -> Path:
     """Copy the sample docs (text formats only: fast, no Docling) with sample mtimes."""
-    # facilities/ is the hands-on folder for trying new data (docs/sample_data.md);
+    # facilities/ is the hands-on folder for trying new data (docs/guides/sample_data.md);
     # it is left out so the fixture's expected counts stay fixed.
     shutil.copytree(
         SAMPLE_DOCS, dest, ignore=shutil.ignore_patterns("*.pdf", "*.docx", "*.xlsx", "facilities")

@@ -8,12 +8,12 @@ Everything below describes code that exists in this repository. Where something
 was not built or not verified, it says so.
 
 Related documents:
-- [USER_GUIDE.md](USER_GUIDE.md): how to start, use and extend it;
-- [ARCHITECTURE.md](ARCHITECTURE.md): how it works, with diagrams of every data flow;
-- [README.md](../README.md): overview and setup;
-- [decisions.md](decisions.md): 56 design decisions, D1–D56;
-- [ontology-exchange.md](ontology-exchange.md): OWL export/import, testing and new data;
-- [sample_data.md](sample_data.md), [eval_results.md](eval_results.md).
+- [USER_GUIDE.md](../guides/USER_GUIDE.md): how to start, use and extend it;
+- [ARCHITECTURE.md](../architecture/ARCHITECTURE.md): how it works, with diagrams of every data flow;
+- [README.md](../../README.md): overview and setup;
+- [decisions.md](../architecture/decisions.md): 63 design decisions, D1–D63;
+- [ontology-exchange.md](../guides/ontology-exchange.md): OWL export/import, testing and new data;
+- [sample_data.md](../guides/sample_data.md), [eval_results.md](eval_results.md).
 
 ---
 
@@ -80,7 +80,7 @@ Commits on `main` up to `2832912`, then this documentation update.
 ## 3. Architecture
 
 The full explanation, with a diagram for each flow, is in
-[ARCHITECTURE.md](ARCHITECTURE.md). In short:
+[ARCHITECTURE.md](../architecture/ARCHITECTURE.md). In short:
 
 ```
  people ─► Gradio UI (oc ui :7860) ─┐
@@ -446,7 +446,7 @@ Sample data:
 | 2 | Zero leaks in the permission suite, including after an ACL change and re-ingest; the UI never receives hidden content | Met | `tests/permissions/` (folder and Postgres matrices, canaries, ACL-change and table-removal re-ingest), `tests/ui/test_ui.py::test_ui_never_receives_hidden_content`, eval: 0 violations |
 | 3 | Every result has source, freshness and citation in the API, MCP and UI | Met | `SearchHit` requires `citation` and `freshness`; `test_every_hit_has_source_freshness_and_citation` (API), `test_search_returns_citations_and_freshness` (MCP), `test_stale_badge_and_citation_rendered` (UI) |
 | 4 | Switching the demo identity in the UI changes results for the same query | Met | `tests/ui/test_ui.py::test_switching_identity_changes_results`; checked live (Alice: 2 hidden; Bob: *Salary Bands 2026* first) |
-| 5 | Eval runs with one command and prints a table | Met | `oc eval`; `tests/eval/test_eval.py::test_oc_eval_prints_a_table_and_sets_the_exit_code`; `docs/eval_results.md` |
+| 5 | Eval runs with one command and prints a table | Met | `oc eval`; `tests/eval/test_eval.py::test_oc_eval_prints_a_table_and_sets_the_exit_code`; `docs/reports/eval_results.md` |
 | 6 | Tests, lint and type-check pass | Met locally | 495 passed, 3 skipped; ruff and mypy clean. CI has never run (no remote). |
 
 ## 11. Known limitations and gaps
@@ -492,7 +492,7 @@ Sample data:
   without a visible entity are absent from the diagram, and the button needs
   the UI process to have the store and LLM environment.
   Testing steps (unit, live round trip, rename, permissions) and a walkthrough
-  for new tables are in [ontology-exchange.md](ontology-exchange.md).
+  for new tables are in [ontology-exchange.md](../guides/ontology-exchange.md).
   Databases ingested before this change need `oc ingest` again (the graph
   build reports rows without stored values).
 - **Re-ingest reads the whole source:** each run (manual or by `oc watch`) lists

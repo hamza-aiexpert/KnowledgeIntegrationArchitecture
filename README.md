@@ -1,275 +1,198 @@
+<div align="center">
+
 # Open Context
 
-A self-hostable, permission-aware context layer for AI agents. Open Context
-ingests company data (documents and databases), keeps every passage tied to its
-source, freshness and access-control list, and serves it to agents through
-**MCP** and an **HTTP API**, and to people through a **Gradio UI**. The same
-question returns different results for different users, and nothing a user may
-not see ever leaves the server.
+### A permission-aware knowledge integration layer for AI agents
 
-## Documentation
+Unifies company documents and databases into one searchable index and knowledge graph,
+and serves it to AI agents (**MCP**), programs (**REST API**) and people (**web UI**),
+so that every user, and every agent acting for them, sees **only what they are allowed to see**.
 
-| Read this | For |
-|---|---|
-| **[docs/USER_GUIDE.md](docs/USER_GUIDE.md)** | Starting it, using the UI, adding documents and tables, permissions, the ontology tools, MCP, the API, troubleshooting |
-| **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)** | How it works: layers, data flows (ingest, search, answers, graph, watcher, ontology tools), the permission model, the data model |
-| [docs/HANDOVER.md](docs/HANDOVER.md) | Project status, what is built and verified, limits, next steps |
-| [docs/decisions.md](docs/decisions.md) | Every design decision with its reason (D1–D56) |
-| [docs/sample_data.md](docs/sample_data.md) | The demo company, its users, documents and tables |
-| [docs/ontology-exchange.md](docs/ontology-exchange.md) | Testing the OWL export/import and adding new tables to the graph |
-| [docs/eval_results.md](docs/eval_results.md) | Latest evaluation run |
-| [docs/research_answers.md](docs/research_answers.md) | Research questions, open-source tools used, proposed next designs |
+![Python](https://img.shields.io/badge/Python-3.11%2B-3776AB?logo=python&logoColor=white)
+![FastAPI](https://img.shields.io/badge/FastAPI-API-009688?logo=fastapi&logoColor=white)
+![PostgreSQL](https://img.shields.io/badge/PostgreSQL_17-pgvector-4169E1?logo=postgresql&logoColor=white)
+![MCP](https://img.shields.io/badge/MCP-agent_tools-6E56CF)
+![Gradio](https://img.shields.io/badge/Gradio-UI-F97316)
+![Docker](https://img.shields.io/badge/Docker-Compose-2496ED?logo=docker&logoColor=white)
+![Tests](https://img.shields.io/badge/tests-587_passed-2EA44F)
+![mypy](https://img.shields.io/badge/mypy-strict-1F5082)
+![License](https://img.shields.io/badge/license-Apache_2.0-blue)
 
-## What is built
+[Overview](#overview) ·
+[Architecture](#architecture) ·
+[Tech stack](#tech-stack) ·
+[Quickstart](#quickstart) ·
+[Project structure](#project-structure) ·
+[Documentation](#documentation) ·
+[Author](#author)
 
-| Area | Status |
-|---|---|
-| Ingestion of folders (Markdown, text, HTML, PDF, DOCX, XLSX) and PostgreSQL tables/views | Built |
-| Permissions: per-document and per-table ACLs, filtered inside SQL, default deny | Built, leak-tested |
-| Hybrid search (vectors + full text) with citations and freshness (STALE badges) | Built |
-| Cited answers from a local LLM (Ollama), from permitted passages only | Built |
-| Access for agents (MCP), programs (HTTP API) and people (web UI) | Built |
-| Audit log and feedback | Built |
-| Ontology and knowledge graph (entities, relations, mentions) with the all-sources access rule | Built |
-| Automatic re-ingest when files, rows or config change (`oc watch`) | Built |
-| Add files and set who may read them from the web UI (admin only), with a check of who gains or loses access before saving | Built |
-| Ontology suggestions: from the schema, from new documents (local LLM), OWL exchange with TrustGraph/Protégé | Built; suggestions are never applied automatically |
-| Golden evaluation with permission-violation checks | Built: 0 violations |
-| One-click Windows launcher | Built |
-| Docker Compose path | Written, not yet verified end to end |
-| Skipping unchanged documents on re-ingest (only new or changed files are parsed) | Built |
-| Real authentication, row-level database ACLs | Not built (next steps) |
-
-> **Demo identity, not authentication.** Callers say who they are (`X-OC-User`
-> header, the MCP `caller` argument, the UI's identity selector). That is enough
-> to demonstrate permission-aware retrieval, but anyone who can reach the
-> services can act as anyone. Everything is bound to `127.0.0.1` for this reason.
-> Real authentication is planned for a later phase.
+</div>
 
 ---
 
-## Quickstart (Docker, ~10 minutes)
+## Overview
 
-> Status: the Docker path is written but not yet verified end to end (see
-> decision D42). The uv path below is verified.
+Companies keep knowledge in two kinds of places: **unstructured** files (policies,
+runbooks, PDFs, Word and Excel files) and **structured** databases (products,
+customers, contracts). AI agents need both, but an agent must never reveal something
+the person it works for is not allowed to read.
 
-Needs Docker with Compose v2 and about 6 GB of free disk. The first build
-downloads CPU-only PyTorch, Docling and the embedding models, which takes
-5-10 minutes; later starts take seconds.
+**Open Context** is the layer between the data and the agents. It:
+
+1. **Integrates** documents and database tables into one hybrid (vector + full-text) index.
+2. **Keeps provenance** for every passage and graph fact: source, location, modified date, freshness.
+3. **Enforces access control inside the SQL query itself**, so restricted content never
+   reaches application code, the API, MCP or the UI.
+4. **Builds a knowledge graph** shaped by an ontology, filtered by the same permissions.
+5. **Serves it** to agents over MCP, to programs over a REST API, and to people through a web UI.
+6. **Answers questions with citations** using a local LLM that only sees the caller's permitted passages.
+
+> The same question returns different results for different users, and a
+> forbidden document is indistinguishable from one that does not exist.
+
+### Highlights
+
+| | |
+|---|---|
+| 🔐 **Permission-aware retrieval** | Per-document and per-table ACLs, default deny, filtered in SQL; dedicated leak-test suites with canary strings |
+| 🔎 **Hybrid search** | pgvector HNSW + PostgreSQL full-text, fused with Reciprocal Rank Fusion in a single statement |
+| 🧠 **Knowledge graph and ontology** | YAML ontology, entities/relations from tables and documents, OWL/Turtle exchange with TrustGraph and Protégé |
+| 🤖 **Agent-ready (MCP)** | `search`, `answer`, `get_document`, `find_entities`, `get_entity`, `graph_schema`, `submit_feedback` |
+| 💬 **Cited LLM answers** | Local Ollama (Qwen2.5) or OpenAI; answers without a citation are withheld |
+| 🔄 **Live re-ingestion** | `oc watch` detects changed files, rows, ACLs and config; unchanged documents are skipped |
+| 🧾 **Audit and feedback** | Every call is audited (channel, query, returned and hidden counts); 👍/👎 feedback per result |
+| 🛠️ **Admin console** | Upload data, change folder access with a "who gains / loses access" preview, switch the LLM |
+| 📊 **Evaluation** | Golden-set eval: 37/37 cases, hit@5 27/27, MRR 0.948, **0 permission violations** |
+
+---
+
+## Architecture
+
+```mermaid
+flowchart TB
+    subgraph Clients
+        UI["Gradio Web UI<br/>:7860"]
+        MCP["MCP Server<br/>:8001/mcp"]
+        PRG["Programs / curl"]
+        CLI["oc CLI<br/>ingest · watch · graph · ontology · eval"]
+    end
+
+    UI -->|HTTP + identity| API
+    MCP -->|HTTP + identity| API
+    PRG --> API
+    API["FastAPI REST API<br/>:8000 · validation · Host check"]
+
+    API --> SVC
+    CLI --> SVC
+    SVC["ContextService (single core)<br/>identity → principals · policy · audit · feedback · answer"]
+
+    SVC --> RET["Hybrid Retriever<br/>vector + full-text + RRF"]
+    SVC --> DOC["Document Reader"]
+    SVC --> GR["Graph Reader"]
+    SVC --> LLM["LLM Provider<br/>Ollama (local) / OpenAI"]
+
+    RET --> DB
+    DOC --> DB
+    GR --> DB
+    DB[("PostgreSQL 17 + pgvector<br/>documents · chunks (text, ACL, vector, tsvector)<br/>graph · audit_log · feedback · ingest_state")]
+
+    subgraph Ingestion
+        SRC1["Folders<br/>md · txt · html · pdf · docx · xlsx<br/>+ _acl.yaml"]
+        SRC2["PostgreSQL tables / views<br/>read-only snapshot"]
+        PIPE["Connector → Parser (Docling) → Chunker<br/>→ Embedder (bge-small) → Store"]
+        GB["Graph Builder<br/>ontology.yaml + rows + LLM extraction"]
+    end
+
+    SRC1 --> PIPE
+    SRC2 --> PIPE
+    PIPE --> DB
+    DB --> GB --> DB
+```
+
+**Two principles hold the design together**
+
+- **One core.** Every request, from any client, goes through `ContextService`. The UI and
+  the MCP server are thin HTTP clients and contain no access logic, so there is exactly one
+  place where permissions are decided.
+- **One store.** Passages, vectors, the full-text index, ACLs, the graph, the audit log and
+  ingest state live in one PostgreSQL database, so a single SQL statement can rank,
+  filter by ACL and return provenance together.
+
+**Security rules enforced in code and tests:** never bypass the ACL filter · never return
+content without provenance · never send restricted content to any client (not even to hide
+it in the UI) · never log secrets · default deny · "not found" equals "forbidden".
+
+Full details: **[docs/architecture/ARCHITECTURE.md](docs/architecture/ARCHITECTURE.md)**.
+
+---
+
+## Tech stack
+
+| Layer | Tools |
+|---|---|
+| **Language and tooling** | Python 3.11+, uv, hatchling, Ruff, mypy (`--strict`), pytest |
+| **API** | FastAPI, Uvicorn, Pydantic v2 |
+| **Agent access** | Model Context Protocol (official Python SDK v2), stdio and streamable HTTP |
+| **Web UI** | Gradio (mounted on FastAPI) |
+| **Storage and search** | PostgreSQL 17, pgvector (HNSW, cosine), `tsvector` + GIN full-text, RRF fusion |
+| **Document parsing** | Docling (PDF, DOCX, XLSX), own Markdown/text/HTML parsers |
+| **Embeddings** | sentence-transformers + PyTorch (CPU), `BAAI/bge-small-en-v1.5` (384-d) |
+| **LLM** | Ollama with Qwen2.5 (local, default), OpenAI `gpt-4.1-mini` (optional) |
+| **Knowledge graph** | Own ontology engine, OWL/Turtle via RDFLib, optional TrustGraph (Cassandra, Qdrant, Pulsar) extraction engine |
+| **Database access** | psycopg 3, psycopg-pool (read-only roles and transactions) |
+| **Packaging and ops** | Docker, Docker Compose, PyInstaller Windows launcher, GitHub Actions CI |
+
+---
+
+## Quickstart
+
+### Option A: Docker
 
 ```bash
 docker compose up -d --build      # db, setup, api, mcp, ui
 docker compose run --rm ingest    # ingest the sample documents and database
 ```
 
-`ingest` should print two lines with `errors=0`:
-
-```
-company-docs: seen=22 written=22 chunks=62 removed=0 errors=0
-ops-db: seen=17 written=17 chunks=17 removed=0 errors=0
-```
-
-Then:
-
-| What | Where |
+| Service | URL |
 |---|---|
-| UI | http://localhost:7860 |
-| API (OpenAPI docs) | http://localhost:8000/docs |
+| Web UI | http://localhost:7860 |
+| REST API (OpenAPI docs) | http://localhost:8000/docs |
 | MCP (streamable HTTP) | http://localhost:8001/mcp |
-| Eval table | `docker compose run --rm eval` |
 
-Stop with `docker compose down` (add `-v` to delete the database volume).
+### Option B: uv (verified path)
 
-### What the sample data contains
+Needs Python 3.12, [uv](https://docs.astral.sh/uv/) and PostgreSQL 17 with pgvector
+(easiest: `docker compose up -d db`, on `127.0.0.1:5433`).
 
-A fictional company, Halcyon Robotics, with four demo users (full description:
-[docs/sample_data.md](docs/sample_data.md)):
+```bash
+uv sync --extra ml                                        # app + Docling + sentence-transformers
+cp .env.example .env                                      # database URLs
+uv run python scripts/prepare_sample_data.py              # sample PDF/DOCX, file dates
+uv run --env-file .env python scripts/seed_sample_db.py   # sample ops DB + read-only role
+uv run --env-file .env oc ingest                          # index everything
+
+uv run --env-file .env oc api                             # http://127.0.0.1:8000
+uv run oc mcp --transport streamable-http                 # http://127.0.0.1:8001/mcp
+uv run --env-file .env oc ui                              # http://127.0.0.1:7860
+uv run --env-file .env oc watch                           # re-ingest on changes
+```
+
+Optional local LLM answers: `ollama pull qwen2.5:7b`.
+
+### Try the permission model
+
+The sample data is a fictional company, **Halcyon Robotics**, with demo users:
 
 | User | Groups | Sees, for example |
 |---|---|---|
-| `alice` | engineering, all-staff | runbooks, architecture, the postmortem |
-| `bob` | hr, all-staff | salary bands, HR investigations, review process |
-| `carol` | finance, executives, all-staff | budget, Q3 financials, Project Falcon, contracts |
-| `dave` | contractors | public docs, the onboarding checklist, the product catalog |
+| `alice` | engineering | runbooks, architecture, the postmortem |
+| `bob` | hr | salary bands, HR investigations |
+| `carol` | finance, executives | budget, financials, acquisition plan, contracts |
+| `dave` | contractors | public docs and the product catalog only |
 
-Two sources:
-- **company-docs**: `sample_data/docs` (Markdown, text, PDF, DOCX, XLSX). Access comes
-  from `_acl.yaml` files in each folder.
-- **ops-db**: a PostgreSQL database (products, customers, contracts and leads),
-  read through a read-only role. Access is set per table in
-  `config/open_context.yaml`.
-
-Some documents are deliberately old, to show stale badges. One folder and one
-table have no access rules at all, so nobody can see them.
-
-### A two-minute tour of the UI
-
-1. Open http://localhost:7860. The identity selector at the top says
-   **Demo identity**; it starts as Alice.
-2. Search for `salary band for a Staff Engineer`. Alice gets no salary data, and
-   the page shows **🔒 N results hidden by access rules**: a count only, never titles or text.
-3. Switch the identity to **Bob Okafor** (HR). The same search runs again as Bob and now
-   returns *Salary Bands 2026* with its citation and dates.
-4. Search for `hotel limit per night`. The travel policy result has an orange
-   **STALE · N days old** badge: it is older than the source's freshness threshold.
-5. Rate any result with 👍 or 👎 and add a comment.
-6. Open **Sources**: the document counts include only what the current identity
-   may read. Open **Audit**: the identity's own calls, with the channel (`ui`, `mcp`,
-   `api`), the query, how many results were returned and how many were hidden.
-
-### Connect an agent over MCP
-
-The server exposes `search`, `answer`, `get_document`, `submit_feedback`, and
-the knowledge-graph tools `graph_schema`, `find_entities` and `get_entity`.
-Each takes `caller`, the demo user to act as. Results carry `citation`
-(source, document, page or heading, table row) and `freshness`
-(modified, ingested, `is_stale`).
-
-Claude Code:
-
-```bash
-claude mcp add --transport http open-context http://localhost:8001/mcp
-```
-
-Any MCP client that supports streamable HTTP can use `http://localhost:8001/mcp`.
-For clients that only launch stdio servers, run the MCP server locally against
-the API (needs the uv setup below):
-
-```json
-{
-  "mcpServers": {
-    "open-context": {
-      "command": "uv",
-      "args": ["--directory", "/path/to/open-context", "run", "oc", "mcp",
-               "--transport", "stdio", "--api-url", "http://localhost:8000"]
-    }
-  }
-}
-```
-
-Then ask, for example: *"As carol, when does the Polder Foods contract end? Cite the source."*
-
-### Knowledge graph (ontology)
-
-`config/ontology.yaml` defines entity types (Product, Customer, Person,
-Contract) with typed properties, the relations between them, and how rows of
-the `ops-db` tables become entities. `oc ingest` builds the graph after
-ingesting; `oc graph build` rebuilds it alone and lists rows it skipped (for
-example a value outside an enum).
-
-`oc ontology draft` proposes that file from the source schema: it reads the
-PostgreSQL catalog for the configured tables (keys, foreign keys, enum types,
-column names and, with value sampling, low-cardinality values), reuses the
-current names and relations as a prior, validates the result with the normal
-loader, and prints a diff. It writes `config/ontology.draft.yaml` and **never
-applies it**; review the YAML, then merge it or point `graph.ontology` at it.
-
-Add `--llm` to let the configured model (local Ollama by default) rename the
-existing types, properties and relations and write one-sentence descriptions.
-It receives schema names only, cannot add or remove anything, and every
-suggestion is checked or dropped. Without the flag no model is called.
-
-```bash
-uv run --env-file .env oc ontology draft                  # candidate next to ontology.yaml
-uv run --env-file .env oc ontology draft --llm            # + local Ollama naming/descriptions
-uv run --env-file .env oc ontology draft --ignore-existing --stdout   # schema only, to the terminal
-```
-
-`oc ontology propose` covers the other direction: new documents. It sends only
-chunks that were not proposed on before (tracked by content hash) to the local
-Ollama model, which suggests new types and relations. The result is validated,
-diffed and written to `config/ontology.proposed.yaml`; the command itself never applies it.
-Document text is sent, so only a local Ollama server is accepted. Proposed types
-have no table mapping yet, so they add vocabulary but build no graph entities
-until a source table maps to them.
-
-```bash
-uv run --env-file .env oc ontology propose            # candidate from new chunks
-uv run --env-file .env oc ontology propose --all      # re-read every chunk
-```
-
-With `graph.proposal.enabled: true`, `oc watch` runs the same step automatically
-after a re-ingest. With `graph.proposal.auto_apply: true` (on in the sample
-config) it also **adds** the new types and relations to `config/ontology.yaml`:
-add-only, validated, comments kept, the previous file copied to
-`config/ontology_backups/`; the graph is rebuilt on the next poll and the API
-reloads the file (D60).
-
-The Gradio UI's **Knowledge graph** tab draws the ontology you may see (types as
-nodes, relations as arrows with their names and cardinality).
-
-#### Edit the ontology in TrustGraph (optional, one-way for now)
-
-`oc ontology export` writes the configured ontology as OWL/Turtle for the
-[TrustGraph](https://trustgraph.ai) Workbench, and `oc ontology import` merges an
-edited Turtle file back into a **candidate draft**:
-
-```bash
-uv run --env-file .env oc ontology export              # config/ontology.owl (generated)
-uv run --env-file .env oc ontology import edited.ttl   # -> ontology.draft.yaml, never applied
-```
-
-Export needs nothing extra; import needs `uv sync --extra trustgraph` (rdflib).
-Mappings, keys, label templates, aliases and mention types have no OWL
-equivalent, so they travel as `oc:` annotations and the database draft still
-decides which rows become entities. A class with no matching table, or a
-relation with no mapping, is reported in the notes and ignored — it could not
-build entities. TrustGraph itself is not part of the stack: the OWL file is
-imported by hand, and nothing at request time depends on it. See
-`deploy/trustgraph/README.md`. [Protégé](https://protege.stanford.edu) opens the
-same file offline for a visual class/property view.
-
-To test the loop — unit tests, a round trip with no edits, a real rename, and
-the permission check — and to run it on your own tables, see
-**[docs/ontology-exchange.md](docs/ontology-exchange.md)**. The short version:
-
-```bash
-uv run pytest tests/unit/test_ontology_owl.py -q
-uv run --env-file .env oc ontology export
-uv run --env-file .env oc ontology import config/ontology.owl --force   # -> "no changes proposed"
-
-# a candidate from new tables, exported before it is applied
-uv run --env-file .env oc ontology export --from config/ontology.next.yaml \
-  --out config/ontology.next.owl
-```
-
-Access follows the documents: an entity or relation is shown only if the caller
-may read **every** document it was built from, and a mention only if the caller
-may read that passage. Dave sees products but no customers; Alice sees
-customers but no contracts; Carol sees everything. Every entity lists its
-source documents with freshness, and every mention has a citation.
-
-In the UI, open **Knowledge graph** to see the ontology diagram (only the types
-you may read), then search for `Polder` and pick the entity.
-Over the API:
-
-```bash
-curl -s http://localhost:8000/v1/entities/search -H "X-OC-User: carol"   -H "Content-Type: application/json" -d '{"query": "Polder"}'
-curl -s http://localhost:8000/v1/entities/Customer:3 -H "X-OC-User: carol"
-```
-
-### LLM answers (local, optional)
-
-"Answer with LLM" in the UI, `POST /v1/answer` and the MCP `answer` tool write
-a short answer with `[n]` citations, using a local [Ollama](https://ollama.com)
-model and **only the passages the caller may read**. Nothing leaves the machine.
-
-```bash
-ollama pull qwen2.5:7b          # once; any chat model works (OC_LLM_MODEL)
-```
-
-An answer that cites no passage is withheld, and every answer returns the
-numbered passages it was generated from, with citations and freshness. Without
-Ollama running, answers return 503 and everything else works. Turn it off with
-`llm.provider: none` in the config.
-
-This setup is **local only**: no external API is used. The OpenAI provider still
-exists in the code for a later phase, but it is not configured here and no
-passages are sent to OpenAI. If you ever switch `OC_LLM_PROVIDER=openai`, the
-permitted passages would leave the machine and `OPENAI_API_KEY` would be
-required.
-
-### Call the API
+Search `salary band for a Staff Engineer` as **alice**: no results, and a
+**🔒 N results hidden** count. Switch to **bob**: the salary bands appear, with citation
+and freshness.
 
 ```bash
 curl -s http://localhost:8000/v1/search \
@@ -277,211 +200,121 @@ curl -s http://localhost:8000/v1/search \
   -d '{"query": "Is the Kestrel K1 still sold?", "k": 3}'
 ```
 
-(In Windows PowerShell use `curl.exe` and escape the inner quotes, or use
-`Invoke-RestMethod`.) Endpoints: `POST /v1/search`, `GET /v1/documents/{id}`,
-`POST /v1/feedback`, `GET /v1/sources`, `GET /v1/audit`, `GET /v1/demo-users`,
-`POST /v1/answer`, `POST /v1/entities/search`, `GET /v1/entities/{id}`,
-`GET /v1/graph/schema`, `GET /health`. Without a valid `X-OC-User` the API answers 401. For a document
-the caller may not read it answers 404, exactly as if it did not exist.
+### Connect an AI agent
+
+```bash
+claude mcp add --transport http open-context http://localhost:8001/mcp
+```
+
+Then ask: *"As carol, when does the Polder Foods contract end? Cite the source."*
+
+> **Note:** the identity is a demo identity (`X-OC-User` header / MCP `caller`), not real
+> authentication, so every service binds to `127.0.0.1`. Real authentication (OIDC) is on the roadmap.
+
+The complete guide (UI tour, admin tabs, ontology tools, configuration, troubleshooting) is in
+**[docs/guides/USER_GUIDE.md](docs/guides/USER_GUIDE.md)**.
 
 ---
 
-## Without Docker (uv)
+## Project structure
 
-Needs Python 3.12, [uv](https://docs.astral.sh/uv/) and a PostgreSQL 17 server
-with pgvector. The easiest database is the compose one: `docker compose up -d db`
-(on `127.0.0.1:5433`).
-
-```bash
-uv sync --extra ml                                   # app + Docling + sentence-transformers
-cp .env.example .env                                 # DB URLs (edit if your DB differs)
-uv run python scripts/prepare_sample_data.py         # generate sample PDF/DOCX, set file dates
-uv run --env-file .env python scripts/seed_sample_db.py   # sample ops DB + read-only role
-uv run --env-file .env oc ingest                     # first run downloads the models
-uv run --env-file .env oc ontology draft             # optional: propose an ontology from the DB
 ```
-
-Run the services, each in its own terminal:
-
-```bash
-uv run --env-file .env oc api                                  # http://127.0.0.1:8000
-uv run oc mcp --transport streamable-http                      # http://127.0.0.1:8001/mcp
-uv run --env-file .env oc ui                                   # http://127.0.0.1:7860
-uv run --env-file .env oc watch                                # re-ingest on changes
+.
+├── src/open_context/            # Application package
+│   ├── core/                    # The one core: everything with business rules
+│   │   ├── connectors/          #   folder and PostgreSQL source connectors
+│   │   ├── parsers/             #   Docling and plain-text parsers
+│   │   ├── ingest/              #   pipeline, chunker, fingerprints, watcher, activity
+│   │   ├── embeddings/          #   sentence-transformers / fake embedder
+│   │   ├── store/               #   PgStore + SQL migrations (001–007)
+│   │   ├── retrieval/           #   hybrid search, document and source readers
+│   │   ├── graph/               #   graph builder, reader, LLM / TrustGraph extraction
+│   │   ├── ontology*.py         #   ontology model, drafting, proposals, OWL exchange
+│   │   ├── service.py           #   ContextService: identity, policy, audit, answers
+│   │   └── policy.py, identity.py, audit.py, feedback.py, llm.py, ...
+│   ├── api/                     # FastAPI app (thin layer over ContextService)
+│   ├── mcp_server/              # MCP server (thin client of the API)
+│   ├── ui/                      # Gradio UI and admin tabs (thin client of the API)
+│   ├── eval/                    # Golden-set evaluation (oc eval)
+│   └── cli.py                   # `oc` command-line entry point
+├── tests/                       # 590 tests
+│   ├── unit/  integration/  api/  mcp/  ui/  eval/
+│   └── permissions/             #   leak suites: search, answers, graph, Postgres, ACL changes
+├── config/                      # open_context.yaml, ontology.yaml
+├── sample_data/                 # Demo company: users, documents + _acl.yaml, DB seed
+├── eval/                        # Golden question sets
+├── scripts/                     # Sample data, DB seed, model warm-up, launcher, smoke tests
+├── deploy/trustgraph/           # Optional TrustGraph deployment
+├── docs/                        # Documentation (see below)
+│   ├── architecture/            #   architecture and 63 design decisions
+│   ├── guides/                  #   user guide, sample data, ontology exchange
+│   ├── reports/                 #   handover, eval results, research answers
+│   ├── presentations/           #   developer and student decks
+│   └── assets/                  #   UI walkthrough video
+├── .github/workflows/ci.yml     # Lint, format, type-check, tests
+├── Dockerfile, docker-compose.yml
+└── pyproject.toml, uv.lock
 ```
-
-### Keeping the index up to date (`oc watch`)
-
-`oc watch` checks every source every 30 seconds (`--interval`) and re-ingests a
-source when something in it changed: a new, edited, renamed or deleted file, an
-edited `_acl.yaml`, a new or changed row in a configured table, or a change to
-that source in `config/open_context.yaml`. The knowledge graph is rebuilt after
-each re-ingest, and also when `config/ontology.yaml` changes.
-
-- A change is ingested once it has been the same for two checks, so a file that
-  is still being copied is not read half-written (up to about a minute).
-- It uses the same code as `oc ingest`, so the same rules hold: a file no
-  `_acl.yaml` covers is visible to nobody, and a broken `_acl.yaml` aborts the
-  run without changing anything. A broken source is retried only after it
-  changes again.
-- `oc watch --once` checks once, ingests what changed and exits.
-- With `graph.proposal.enabled: true`, a re-ingest also writes an ontology
-  candidate from the new text (see **Knowledge graph** above); it is never
-  applied.
-- The logs name sources and counts only, never content.
-
-Limits: a changed source is re-ingested in full (every file is parsed and
-embedded again), and checking a database source reads its configured tables on
-every check. The API reads the ontology at start-up, so after editing entity
-types restart it to see the new type descriptions in `/v1/graph/schema`.
-
-### One-click launcher (Windows)
-
-`OpenContext.exe` does all of the above with one double-click.
-
-- It starts Docker Desktop and the `db` container if they are not running.
-- On an empty store it prepares the sample data and ingests it. On later runs it only checks the schema.
-- It starts the API, the MCP server, the UI and `oc watch`, and opens the UI in the browser. New or changed files and rows are ingested automatically while it runs.
-- To stop, press Enter or close the window: the services stop with it. The database container keeps running.
-- Each service writes its output to `logs/api.log`, `logs/mcp.log`, `logs/ui.log` and `logs/watch.log`.
-
-It needs `uv` on `PATH`, Docker Desktop and a `.env` file. Keep the exe in the
-project folder, or in any folder below it. Build it with:
-
-```bash
-uvx pyinstaller --onefile --console --name OpenContext --distpath . scripts/launcher.py
-```
-
-The exe is not committed (`.gitignore`). The source is `scripts/launcher.py`,
-which uses only the standard library. Antivirus tools sometimes flag
-PyInstaller executables. If that happens, run `uv run python scripts/launcher.py`
-instead.
-
-Useful commands:
-
-```bash
-uv run --env-file .env oc search --as alice "deployment rollback"   # quick CLI search
-uv run --env-file .env oc eval                                       # golden eval table
-uv run --env-file .env oc eval --json eval.json --min-hit-rate 0.9  # CI-style gate
-```
-
-`uv sync` without `--extra ml` installs a light setup (no models). It is enough
-for the tests, lint and type-check, which use a deterministic fake embedder.
 
 ---
 
-## Configuration
+## Quality and testing
 
-Everything is in [`config/open_context.yaml`](config/open_context.yaml) (path
-override: `OC_CONFIG`). Secrets come only from the environment:
-
-| Variable | Purpose |
+| Check | Result |
 |---|---|
-| `OC_DATABASE_URL` | Open Context's own store (PostgreSQL + pgvector) |
-| `OC_SAMPLE_PG_URL` | Connection string for the `ops-db` source (named by `dsn_env` in the config) |
-| `OC_EMBEDDING_PROVIDER` | `sentence-transformers` (default) or `fake` (tests/offline) |
-| `OC_ALLOWED_HOSTS` | Extra `Host` header names the services accept (default: localhost only) |
-| `OC_API_URL` | API base URL for `oc mcp` and `oc ui` |
-| `OC_LLM_PROVIDER` / `OC_LLM_MODEL` | Answers, `oc ontology draft --llm` and `oc ontology propose`: `ollama` (this setup), `none`, or `openai` (`propose` requires local `ollama`) |
-| `OC_OLLAMA_URL` / `OC_OPENAI_BASE_URL` | Ollama server URL / OpenAI API URL (unused) |
-| `OPENAI_API_KEY` | Only if you explicitly switch to `OC_LLM_PROVIDER=openai` |
-
-**Folder source.** Access comes from `_acl.yaml` files. The nearest file up the
-folder tree wins, and `files:` entries override `default:` for files in that
-folder. A file that no manifest covers is visible to nobody.
-
-```yaml
-# sample_data/docs/engineering/_acl.yaml
-default: [group:engineering]
-files:
-  incident_postmortem_2026_09.md: [group:engineering, group:executives]
-```
-
-**PostgreSQL source.** It is read-only: one read-only transaction per snapshot,
-plus a SELECT-only role of your own. Only the listed columns are read. Each row
-becomes a document cited as `table <schema.table>, row <key>`, and each table
-also gets a schema document. Views work too: use one to join in names, like the
-sample's `sales.contract_summary`.
-
-```yaml
-- id: ops-db
-  kind: postgres
-  dsn_env: OC_SAMPLE_PG_URL
-  stale_after_days: 365
-  tables:
-    - name: sales.customers
-      key: [id]
-      columns: [name, industry, region, tier, account_manager, notes, updated_at]
-      title: "Customer: {name}"
-      modified_column: updated_at
-      acl: [group:all-staff]          # omit = visible to nobody
-```
-
-After changing ACLs or data, run `oc ingest` again. Each run is a full snapshot:
-documents are replaced with their new ACLs, and removed ones disappear. If a
-source fails, the run stops and the previous data stays as it was.
-
----
-
-## Security model
-
-- **Permission filtering happens inside the SQL that ranks results**, for both
-  the vector and the keyword search. Content the caller may not see never
-  reaches application code, the API response, MCP or the UI. A recorded-traffic
-  test checks the UI side.
-- **Default deny** everywhere: a missing or empty ACL means nobody.
-- **Every result has provenance**: source, URI, citation label, the source
-  modified time, the ingested time and the stale flag.
-- **Knowledge graph items are visible only if every source document is**
-  (filtered in SQL; a deleted document hides what it produced).
-- **Every call that reaches the core service is audited**, including denials
-  and errors. If the audit write fails, the call fails. Requests the API rejects
-  before the service (missing identity header, invalid body) and the
-  `oc search` / `oc ingest` CLI commands are not audited.
-- **Local only**: Docker ports are published on `127.0.0.1`, and the API, MCP
-  server and UI reject unexpected `Host` headers (DNS-rebinding protection).
-
-Known limits in Phase 1:
-- The identity is a demo identity, not authentication.
-- The "N results hidden" count tells a user that matching restricted content
-  exists. Turn it off with `retrieval.report_hidden_count: false`.
-- Source names and kinds are visible to every user.
-- PostgreSQL ACLs are per table, not per row (use views to split audiences).
-- LLM answers only see the caller's permitted passages, but a permitted document
-  can still try to mislead the model (prompt injection); check the citations.
-
----
-
-## Development
+| Test suite | 590 collected: **587 passed**, 3 skipped (opt-in Docling tests) |
+| Lint / format | `ruff check`, `ruff format --check`: clean |
+| Types | `mypy --strict`: clean |
+| Retrieval eval (real model) | 37/37 cases, hit@5 27/27, MRR **0.948** |
+| Permission violations | **0** |
 
 ```bash
-uv sync                                      # dev tools included by default
-docker compose up -d db                      # test database on 127.0.0.1:5433
-uv run --env-file .env pytest                # OC_TEST_DATABASE_URL from .env
+docker compose up -d db
+uv run --env-file .env pytest
 uv run ruff check . && uv run ruff format --check .
 uv run mypy
+uv run --env-file .env oc eval
 ```
 
-Integration tests create and drop their own databases, and the leak suites use
-canary strings. `OC_RUN_ML=1` also runs the Docling tests. A CI workflow
-(`.github/workflows/ci.yml`) is written but has never run: no git remote is set up. The OWL export/import loop is
-unit-tested; the live round trip, the rename test and the new-data walkthrough
-are in [docs/ontology-exchange.md](docs/ontology-exchange.md).
+---
 
-```
-src/open_context/
-  core/            models, interfaces, config, connectors, parsers, ingest, store,
-                   retrieval, policy, identity, audit, feedback, service (the one core)
-  api/             FastAPI app (thin layer over ContextService)
-  mcp_server/      MCP server (thin client of the API)
-  ui/              Gradio UI (thin client of the API)
-  eval/            golden-set eval (oc eval)
-  net.py           Host-header allow-lists
-config/            open_context.yaml, ontology.yaml (ontology.draft.yaml and
-                   ontology.proposed.yaml are ignored)
-sample_data/       demo users, documents with _acl.yaml, ops database seed
-eval/golden.yaml   37 golden questions (retrieval, staleness, permission)
-scripts/           sample data, sample DB seed, model warm-up
-docs/              user guide, architecture, handover, decisions, sample data,
-                   ontology exchange, eval results, research answers, presentations
-```
+## Documentation
+
+| Document | Contents |
+|---|---|
+| **[Project overview](docs/PROJECT_OVERVIEW.md)** | What I built, why, the tools used and the key engineering decisions |
+| **[Architecture](docs/architecture/ARCHITECTURE.md)** | Layers, data flows, permission model, data model |
+| [Design decisions](docs/architecture/decisions.md) | Every decision with its reason (D1–D63) |
+| **[User guide](docs/guides/USER_GUIDE.md)** | Running, using the UI, adding data, permissions, ontology tools, MCP, API |
+| [Sample data](docs/guides/sample_data.md) | The demo company, its users, documents and tables |
+| [Ontology exchange](docs/guides/ontology-exchange.md) | OWL export/import with TrustGraph and Protégé |
+| [Handover report](docs/reports/HANDOVER.md) | Status, what is built and verified, limits, next steps |
+| [Eval results](docs/reports/eval_results.md) | Latest evaluation run |
+| [Research answers](docs/reports/research_answers.md) | Research questions, open-source tools, proposed designs |
+
+A UI walkthrough video is in [docs/assets/walkthrough.mp4](docs/assets/walkthrough.mp4).
+
+---
+
+## Roadmap
+
+- Real authentication (OIDC / Keycloak) and MCP authorization
+- Row-level database ACLs
+- Reranking (`bge-reranker`) and permission-aware answer caching
+- Multi-hop graph traversal tools for agents
+- Answer-quality metrics (Ragas) and tracing (OpenTelemetry / Langfuse)
+
+---
+
+## Author
+
+**Syed Muhammad Hamza** · AI Engineer
+📧 [m.hamza.aiexpert@gmail.com](mailto:m.hamza.aiexpert@gmail.com) ·
+🐙 [github.com/hamza-aiexpert](https://github.com/hamza-aiexpert)
+
+Designed and built end to end: architecture, backend, retrieval, security model,
+knowledge graph, agent integration, UI, tests and documentation.
+
+## License
+
+Released under the [Apache License 2.0](LICENSE).

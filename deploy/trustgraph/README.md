@@ -89,7 +89,7 @@ could not map.
 
 The full test loop (unit tests, unchanged round trip, a real rename, permission
 checks) and a walkthrough for new tables are in
-[`docs/ontology-exchange.md`](../../docs/ontology-exchange.md).
+[`docs/guides/ontology-exchange.md`](../../docs/guides/ontology-exchange.md).
 
 ## What this does not do
 

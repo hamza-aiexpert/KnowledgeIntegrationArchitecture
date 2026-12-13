@@ -13,7 +13,7 @@ data ingested. Playwright is not a project dependency; install it once with:
 Usage:
 
     uv run python scripts/record_walkthrough.py
-    uv run python scripts/record_walkthrough.py --out walkthrough.mp4
+    uv run python scripts/record_walkthrough.py --out docs/assets/walkthrough.mp4
 """
 
 from __future__ import annotations
@@ -300,8 +300,8 @@ uv run --env-file .env oc eval --golden eval/golden_new_data.yaml
 uv run python scripts/api_smoke_test.py
 uv run python scripts/mcp_smoke_test.py
 uv run --env-file .env pytest -q</div>
-          <div id="oc-foot">Docs: README.md &middot; docs/sample_data.md
-          &middot; docs/eval_results.md</div>
+          <div id="oc-foot">Docs: README.md &middot; docs/guides/sample_data.md
+          &middot; docs/reports/eval_results.md</div>
         `)
         """
     )
@@ -560,7 +560,7 @@ def main() -> int:
     global RAW_DIR
     ap = argparse.ArgumentParser()
     ap.add_argument("--url", default=URL)
-    ap.add_argument("--out", default="walkthrough.mp4")
+    ap.add_argument("--out", default="docs/assets/walkthrough.mp4")
     args = ap.parse_args()
 
     raw_dir = Path(tempfile.mkdtemp(prefix="oc-walkthrough-"))
